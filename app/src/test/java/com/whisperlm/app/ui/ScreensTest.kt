@@ -187,6 +187,8 @@ class ScreensTest {
         WorkshopContent(workshop.copy(engine = LlmState.Ready(loaded.copy(piecesPerGreekLetter = 1.27f))), ModelActions(), WorkshopActions())
     }
 
+    @Test fun workshopListening() = shot("workshop-listening") { WorkshopContent(workshop.copy(listening = true), ModelActions(), WorkshopActions()) }
+
     @Test fun workshopTesting() = shot("workshop-testing") { WorkshopContent(workshop.copy(testingGpu = true), ModelActions(), WorkshopActions()) }
 
     private fun initiation(step: Int) = shot("initiation-$step", dim = if (step == 0) 0.15f else 0.45f) {

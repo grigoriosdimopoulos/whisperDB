@@ -3,6 +3,7 @@ package com.whisperlm.app.processing
 import android.app.ActivityManager
 import android.content.Context
 import com.whisperlm.app.core.Complaint
+import com.whisperlm.app.core.CrashGuard
 import com.whisperlm.app.core.Notifications
 import com.whisperlm.app.core.di.AppScope
 import com.whisperlm.app.core.files.AppFiles
@@ -85,6 +86,7 @@ class Processor @Inject constructor(
     private val speakers: SpeakerEngine,
     private val llm: LlmEngine,
     private val keepAlive: KeepAlive,
+    private val guard: CrashGuard,
     private val notifications: Notifications,
 ) {
     private val _progress = MutableStateFlow<Map<Long, Progress>>(emptyMap())
@@ -164,6 +166,9 @@ class Processor @Inject constructor(
         val dialogue = dialogues.get(id) ?: return
         val job = currentCoroutineContext().job
         try {
+            if (guard.begin(CrashGuard.Work.Listening, "$id") >= CrashGuard.ENOUGH) {
+                throw Complaint("Η εφαρμογή έκλεισε απότομα δύο φορές πάνω σε αυτή τη συνομιλία. Ίσως το μοντέλο ακοής είναι μεγάλο για αυτό το κινητό: διάλεξε ένα μικρότερο και δοκίμασε ξανά.")
+            }
             val audio = files.recording(dialogue.audioFile ?: throw Complaint("Η ηχογράφηση λείπει."))
             if (!audio.exists()) throw Complaint("Η ηχογράφηση λείπει.")
             // The chat model and whisper together may not fit into the memory of a small phone.
@@ -212,6 +217,7 @@ class Processor @Inject constructor(
             _errors.update { it + (id to e.inWords("Κάτι πήγε στραβά.")) }
             dialogues.markFailed(id)
         } finally {
+            guard.end(CrashGuard.Work.Listening)
             _progress.update { it - id }
         }
     }

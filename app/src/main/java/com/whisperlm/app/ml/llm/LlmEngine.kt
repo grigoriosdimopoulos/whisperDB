@@ -2,6 +2,7 @@ package com.whisperlm.app.ml.llm
 
 import android.os.SystemClock
 import com.whisperlm.app.core.Complaint
+import com.whisperlm.app.core.CrashGuard
 import com.whisperlm.app.core.settings.AppSettings
 import com.whisperlm.app.core.settings.GpuMode
 import com.whisperlm.app.ml.NativeRuntime
@@ -108,6 +109,7 @@ class LlmEngine @Inject constructor(
     private val settings: AppSettings,
     private val gpu: GpuProbe,
     private val keepAlive: KeepAlive,
+    private val guard: CrashGuard,
 ) {
     private val dispatcher = Executors.newSingleThreadExecutor { Thread(it, "mneme-llm") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -143,7 +145,7 @@ class LlmEngine @Inject constructor(
      */
     suspend fun wakeUp(urgent: Boolean = false): Boolean = withContext(dispatcher) {
         if (urgent) breakOffTest()
-        turn.withLock { ensureLoaded(measure = !urgent) }.also { if (it && !urgent) measureWhenQuiet() }
+        turn.withLock { ensureLoaded(measure = !urgent, asked = urgent) }.also { if (it && !urgent) measureWhenQuiet() }
     }
 
     /** Gives the memory back, after an answer that is being made. */
@@ -225,7 +227,9 @@ class LlmEngine @Inject constructor(
 
     private fun readBeginning() {
         val messages = beginning ?: return
-        if (loaded != null) LlamaNative.nativeWarmUp(messages.roles(), messages.contents())
+        if (loaded == null) return
+        LlamaNative.nativeWarmUp(messages.roles(), messages.contents())
+        guard.end(CrashGuard.Work.Waking)
     }
 
     suspend fun countTokens(text: String): Int = withContext(dispatcher) {
@@ -285,6 +289,7 @@ class LlmEngine @Inject constructor(
                 }
             },
         ) ?: throw Complaint("Η απάντηση διακόπηκε από σφάλμα.")
+        guard.end(CrashGuard.Work.Waking)
         val rest = thinking.finish()
         if (rest.isNotEmpty()) trySend(LlmEvent.Text(rest))
         trySend(
@@ -294,7 +299,8 @@ class LlmEngine @Inject constructor(
         )
     }
 
-    private suspend fun ensureLoaded(measure: Boolean): Boolean {
+    /** [asked]: somebody wants it now. Otherwise a model that has brought the app down again and again is left alone. */
+    private suspend fun ensureLoaded(measure: Boolean, asked: Boolean = true): Boolean {
         val file = store.active(ModelKind.Chat)
         if (file == null) {
             unload()
@@ -305,6 +311,10 @@ class LlmEngine @Inject constructor(
             unload()
             if (!runtime.available) {
                 _state.value = LlmState.Failed("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
+                return false
+            }
+            if (guard.begin(CrashGuard.Work.Waking, file.name) >= CrashGuard.ENOUGH && !asked) {
+                _state.value = LlmState.Failed("Αυτός ο νους έκλεισε απότομα την εφαρμογή δύο φορές. Διάλεξε ένα μικρότερο μοντέλο στο Ἐργαστήριον, ή ρώτα κάτι για να ξαναδοκιμάσω.")
                 return false
             }
             distrustGpuAfterCrash()
@@ -346,6 +356,7 @@ class LlmEngine @Inject constructor(
             },
         )?.let { String(it) }
         if (error != null) {
+            guard.end(CrashGuard.Work.Waking)
             loaded = null
             _state.value = LlmState.Failed(explain(error))
             return false
@@ -406,6 +417,7 @@ class LlmEngine @Inject constructor(
     private suspend fun unload() {
         loaded?.let {
             LlamaNative.nativeUnload()
+            guard.end(CrashGuard.Work.Waking)
             loaded = null
             if (it.onGpu) withContext(NonCancellable) { settings.setGpuInUse(null) }
         }

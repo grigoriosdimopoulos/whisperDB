@@ -68,6 +68,11 @@ set(WHISPER_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER   OFF CACHE BOOL "" FORCE)
 add_subdirectory("${THIRD_PARTY}/whisper.cpp" whisper.cpp EXCLUDE_FROM_ALL)
+if (ANDROID AND ANDROID_ABI STREQUAL "x86_64")
+    # An emulator without hardware support reads 16 bytes for CVTPS2PD instead of 8,
+    # and dies when they are the last ones before a page it may not touch.
+    target_compile_options(whisper PRIVATE -fno-vectorize -fno-slp-vectorize)
+endif ()
 
 # --- our engine ---------------------------------------------------------------
 set(MNEME_CORE

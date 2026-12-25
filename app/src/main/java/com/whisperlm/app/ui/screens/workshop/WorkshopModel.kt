@@ -17,6 +17,7 @@ import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.ml.models.ModelImporter
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.processing.KeepAlive
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +40,7 @@ class WorkshopModel @Inject constructor(
     private val importer: ModelImporter,
     private val settings: AppSettings,
     private val llm: LlmEngine,
+    keepAlive: KeepAlive,
     dialogues: DialogueRepository,
     files: AppFiles,
     runtime: NativeRuntime,
@@ -48,6 +50,9 @@ class WorkshopModel @Inject constructor(
     val preferences: StateFlow<Settings?> = settings.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val engine: StateFlow<LlmState> = llm.state
     val testingGpu: StateFlow<Boolean> = llm.testingGpu
+
+    /** True while a conversation is being written down. A measurement next to it would say nothing. */
+    val listening: StateFlow<Boolean> = keepAlive.busy
 
     /** What this phone measured about the active chat model. */
     val tuning: StateFlow<Tuning?> = settings.settings.map { it.chatModel }.flatMapLatest { name ->

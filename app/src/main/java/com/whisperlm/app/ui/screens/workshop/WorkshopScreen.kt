@@ -62,6 +62,7 @@ data class WorkshopState(
     val tuning: Tuning? = null,
     val processor: String = "",
     val room: Room? = null,
+    val listening: Boolean = false,
 )
 
 class WorkshopActions(
@@ -79,7 +80,7 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit) {
     val state = WorkshopState(
         model.models.collectAsStateWithLifecycle().value, model.importing.collectAsStateWithLifecycle().value, model.preferences.collectAsStateWithLifecycle().value,
         model.engine.collectAsStateWithLifecycle().value, model.testingGpu.collectAsStateWithLifecycle().value, model.tuning.collectAsStateWithLifecycle().value,
-        model.processor.collectAsStateWithLifecycle().value, model.room.collectAsStateWithLifecycle().value,
+        model.processor.collectAsStateWithLifecycle().value, model.room.collectAsStateWithLifecycle().value, model.listening.collectAsStateWithLifecycle().value,
     )
     val actions = remember(model) {
         WorkshopActions(back, model::cancelImport, model::dismissImportError, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain)
@@ -170,12 +171,15 @@ fun EngineCard(state: WorkshopState) {
 @Composable
 private fun Speed(state: WorkshopState, actions: WorkshopActions) {
     val tuning = state.tuning
-    val busy = state.testingGpu || state.engine is LlmState.Tuning || state.engine is LlmState.Waking
+    val busy = state.testingGpu || state.engine is LlmState.Tuning || state.engine is LlmState.Waking || state.listening
     Glass(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(vertical = 6.dp)) {
             Column(Modifier.padding(horizontal = 17.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (tuning == null) {
-                    Text("Θα μετρηθεί μόλις ξυπνήσει ο νους.", style = MaterialTheme.typography.bodyMedium, color = Ink.Soft)
+                    Text(
+                        if (state.listening) "Θα μετρηθεί μόλις τελειώσω με τη συνομιλία που γράφω τώρα." else "Θα μετρηθεί μόλις ξυπνήσει ο νους.",
+                        style = MaterialTheme.typography.bodyMedium, color = Ink.Soft,
+                    )
                 } else {
                     val works = tuning.gpu == Tuning.GpuResult.Works
                     val gpuChosen = tuning.gpuWins && state.settings?.gpu == GpuMode.Auto
@@ -196,7 +200,10 @@ private fun Speed(state: WorkshopState, actions: WorkshopActions) {
                         chosen = gpuChosen, reads = tuning.gpuPromptSpeed.takeIf { works }, writes = tuning.gpuOutputSpeed.takeIf { works },
                         fastest = maxOf(tuning.outputSpeed, tuning.gpuOutputSpeed),
                     )
-                    Text("Σύμβολα το δευτερόλεπτο. Μια λέξη είναι ένα με τρία σύμβολα.", style = MaterialTheme.typography.labelSmall, color = Ink.Faint)
+                    Text(
+                        if (state.listening) "Τώρα γράφω μια συνομιλία. Μετά μπορώ να μετρήσω ξανά." else "Σύμβολα το δευτερόλεπτο. Μια λέξη είναι ένα με τρία σύμβολα.",
+                        style = MaterialTheme.typography.labelSmall, color = if (state.listening) Ink.Teal else Ink.Faint,
+                    )
                 }
             }
             Thread()
