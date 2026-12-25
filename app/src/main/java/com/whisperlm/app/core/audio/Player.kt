@@ -41,6 +41,8 @@ class Player(context: Context, scope: CoroutineScope) {
             true,
         )
         .setHandleAudioBecomingNoisy(true)
+        // Listening goes on when the screen goes off.
+        .setWakeMode(C.WAKE_MODE_LOCAL)
         .build()
 
     init {

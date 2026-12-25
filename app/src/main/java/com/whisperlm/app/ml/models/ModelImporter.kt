@@ -1,6 +1,7 @@
 package com.whisperlm.app.ml.models
 
 import android.net.Uri
+import com.whisperlm.app.core.Wakefulness
 import com.whisperlm.app.core.di.AppScope
 import com.whisperlm.app.core.inWords
 import javax.inject.Inject
@@ -22,7 +23,11 @@ data class ModelImport(val fraction: Float, val error: String? = null)
 
 /** Copies chosen model files, one after the other. Gigabytes take a while, so leaving the screen does not end it. */
 @Singleton
-class ModelImporter @Inject constructor(private val store: ModelStore, @AppScope private val scope: CoroutineScope) {
+class ModelImporter @Inject constructor(
+    private val store: ModelStore,
+    private val wakefulness: Wakefulness,
+    @AppScope private val scope: CoroutineScope,
+) {
     private val _state = MutableStateFlow<ModelImport?>(null)
     val state: StateFlow<ModelImport?> = _state
 
@@ -35,23 +40,25 @@ class ModelImporter @Inject constructor(private val store: ModelStore, @AppScope
 
     fun add(uris: List<Uri>) {
         job = scope.launch {
-            queue.withLock {
-                var failure: String? = null
-                for ((i, uri) in uris.withIndex()) {
-                    _state.value = ModelImport(i / uris.size.toFloat())
-                    try {
-                        _arrived.emit(store.add(uri, null) { _state.value = ModelImport((i + it) / uris.size) })
-                    } catch (e: CancellationException) {
-                        _state.value = null
-                        throw e
-                    } catch (e: Exception) {
-                        // The other files may still be good.
-                        failure = e.inWords("Το αρχείο δεν διαβάζεται.")
-                    }
-                }
-                _state.value = failure?.let { ModelImport(0f, it) }
+            queue.withLock { wakefulness.hold("models").use { bring(uris) } }
+        }
+    }
+
+    private suspend fun bring(uris: List<Uri>) {
+        var failure: String? = null
+        for ((i, uri) in uris.withIndex()) {
+            _state.value = ModelImport(i / uris.size.toFloat())
+            try {
+                _arrived.emit(store.add(uri, null) { _state.value = ModelImport((i + it) / uris.size) })
+            } catch (e: CancellationException) {
+                _state.value = null
+                throw e
+            } catch (e: Exception) {
+                // The other files may still be good.
+                failure = e.inWords("Το αρχείο δεν διαβάζεται.")
             }
         }
+        _state.value = failure?.let { ModelImport(0f, it) }
     }
 
     fun cancel() {

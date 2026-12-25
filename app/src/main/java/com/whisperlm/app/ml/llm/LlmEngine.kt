@@ -3,6 +3,7 @@ package com.whisperlm.app.ml.llm
 import android.os.SystemClock
 import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.CrashGuard
+import com.whisperlm.app.core.Wakefulness
 import com.whisperlm.app.core.settings.AppSettings
 import com.whisperlm.app.core.settings.GpuMode
 import com.whisperlm.app.ml.NativeRuntime
@@ -110,6 +111,7 @@ class LlmEngine @Inject constructor(
     private val gpu: GpuProbe,
     private val keepAlive: KeepAlive,
     private val guard: CrashGuard,
+    private val wakefulness: Wakefulness,
 ) {
     private val dispatcher = Executors.newSingleThreadExecutor { Thread(it, "mneme-llm") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -181,7 +183,7 @@ class LlmEngine @Inject constructor(
                 try {
                     // Stays like this if the driver takes the whole phone down.
                     settings.setTuning(file.name, before.copy(gpu = Tuning.GpuResult.Crashed).serialize())
-                    val after = gpu.run(file, before)
+                    val after = wakefulness.hold("measuring").use { gpu.run(file, before) }
                     // Next to a recording that is being written down, nothing is as fast as it could be.
                     val fair = after.gpu != Tuning.GpuResult.Works || !keepAlive.busy.value
                     settings.setTuning(file.name, (if (fair) after else before).serialize())

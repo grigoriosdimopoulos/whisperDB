@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalFocusManager
@@ -174,7 +175,8 @@ fun OracleContent(state: OracleState, actions: OracleActions) {
     val list = rememberLazyListState()
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.animateScrollToItem(0) }
 
-    Column(Modifier.fillMaxSize()) {
+    // Nobody should have to touch the screen while waiting for an answer.
+    Column(Modifier.fillMaxSize().then(if (state.busy) Modifier.keepScreenOn() else Modifier)) {
         SectionTitle(
             "ΜΝΗΜΗ", engineLine(state), Modifier.statusBarsPadding().padding(start = ScreenEdge - 3.dp, end = 10.dp, top = 12.dp, bottom = 6.dp),
             height = 20.dp, title = Modifier.landingPlace(),

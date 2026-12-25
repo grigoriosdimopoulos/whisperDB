@@ -7,9 +7,9 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
-import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.whisperlm.app.core.Notifications
+import com.whisperlm.app.core.Wakefulness
 import com.whisperlm.app.core.audio.AudioImporter
 import com.whisperlm.app.core.audio.Recorder
 import com.whisperlm.app.core.di.AppScope
@@ -18,6 +18,7 @@ import com.whisperlm.app.core.inWords
 import com.whisperlm.app.data.DialogueRepository
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.Closeable
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -62,6 +63,7 @@ class RecordingController @Inject constructor(
     private val dialogues: DialogueRepository,
     private val processor: Processor,
     private val importer: AudioImporter,
+    private val wakefulness: Wakefulness,
 ) {
     private val _state = MutableStateFlow<RecordingState>(RecordingState.Idle)
     val state: StateFlow<RecordingState> = _state
@@ -75,6 +77,7 @@ class RecordingController @Inject constructor(
     private val importQueue = Mutex()
 
     private var recorder: Recorder? = null
+    private var awake: Closeable? = null
     private var startedAt = 0L
     private var watcher: Job? = null
     private var file: File? = null
@@ -97,6 +100,7 @@ class RecordingController @Inject constructor(
         }
         recorder = fresh
         file = target
+        awake = wakefulness.hold("recording")
         startedAt = System.currentTimeMillis()
         watcher = scope.launch {
             launch { fresh.level.collect { level -> update { it.copy(level = level) } } }
@@ -118,6 +122,7 @@ class RecordingController @Inject constructor(
     fun stop() {
         val active = recorder ?: return
         val target = file!!
+        val held = awake
         recorder = null
         file = null
         _state.value = RecordingState.Saving
@@ -136,7 +141,7 @@ class RecordingController @Inject constructor(
             _saved.emit(id)
             _state.value = RecordingState.Idle
             processor.wake()
-        }
+        }.invokeOnCompletion { held?.close() }
     }
 
     /** Ends the recording and throws it away. */
@@ -144,6 +149,7 @@ class RecordingController @Inject constructor(
     fun discard() {
         val active = recorder ?: return
         val target = file!!
+        val held = awake
         recorder = null
         file = null
         _state.value = RecordingState.Idle
@@ -151,7 +157,7 @@ class RecordingController @Inject constructor(
             watcher?.cancel()
             active.stop()
             target.delete()
-        }
+        }.invokeOnCompletion { held?.close() }
     }
 
     fun dismissError() = _state.update { if (it is RecordingState.Failed) RecordingState.Idle else it }
@@ -159,29 +165,31 @@ class RecordingController @Inject constructor(
     /** Brings sound files into the memory, one after the other. */
     fun import(uris: List<Uri>) {
         scope.launch(Dispatchers.IO) {
-            importQueue.withLock {
-                var failure: String? = null
-                for ((i, uri) in uris.withIndex()) {
-                    val target = files.newRecording()
-                    try {
-                        _importing.value = ImportState(i / uris.size.toFloat())
-                        val sound = importer.importFrom(uri, target) { _importing.value = ImportState((i + it) / uris.size) }
-                        val date = sound.recordedAt ?: System.currentTimeMillis()
-                        val id = dialogues.create(target, sound.name.ifBlank { titleFor(date) }, date, sound.durationMs, sound.waveform)
-                        _saved.emit(id)
-                        processor.wake()
-                    } catch (e: CancellationException) {
-                        target.delete()
-                        throw e
-                    } catch (e: Exception) {
-                        // The other files may still be good.
-                        target.delete()
-                        failure = e.inWords("Το αρχείο δεν διαβάζεται.")
-                    }
-                }
-                _importing.value = failure?.let { ImportState(0f, it) }
+            importQueue.withLock { wakefulness.hold("import").use { bring(uris) } }
+        }
+    }
+
+    private suspend fun bring(uris: List<Uri>) {
+        var failure: String? = null
+        for ((i, uri) in uris.withIndex()) {
+            val target = files.newRecording()
+            try {
+                _importing.value = ImportState(i / uris.size.toFloat())
+                val sound = importer.importFrom(uri, target) { _importing.value = ImportState((i + it) / uris.size) }
+                val date = sound.recordedAt ?: System.currentTimeMillis()
+                val id = dialogues.create(target, sound.name.ifBlank { titleFor(date) }, date, sound.durationMs, sound.waveform)
+                _saved.emit(id)
+                processor.wake()
+            } catch (e: CancellationException) {
+                target.delete()
+                throw e
+            } catch (e: Exception) {
+                // The other files may still be good.
+                target.delete()
+                failure = e.inWords("Το αρχείο δεν διαβάζεται.")
             }
         }
+        _importing.value = failure?.let { ImportState(0f, it) }
     }
 
     fun dismissImportError() = _importing.update { if (it?.error != null) null else it }
@@ -224,7 +232,7 @@ class RecordingService : Service() {
         }
         val now = controller.state.value as? RecordingState.Active
         val shown = runCatching {
-            ServiceCompat.startForeground(this, Notifications.RECORDING, notifications.recording(now?.elapsedMs ?: 0, now?.paused == true), type)
+            goToForeground(Notifications.RECORDING, notifications.recording(now?.elapsedMs ?: 0, now?.paused == true), type)
         }.isSuccess
         if (!shown) {
             stopSelf()

@@ -125,7 +125,7 @@ fun SelfContent(self: Person?, statistics: Statistics?, settings: Settings?, mod
             }
             if (self == null) InkButton("Πώς σε λένε;", { editing = true }, icon = Glyphs.Edit) else Text(self.name, style = MaterialTheme.typography.headlineMedium, color = Ink.Text, textAlign = TextAlign.Center)
 
-            if (statistics != null) Memories(statistics)
+            Memories(statistics ?: Statistics())
             if (self != null) VoiceCard(self) { voice = true }
 
             Glass(Modifier.fillMaxWidth()) {

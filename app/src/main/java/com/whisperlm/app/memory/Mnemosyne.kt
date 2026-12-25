@@ -1,5 +1,6 @@
 package com.whisperlm.app.memory
 
+import com.whisperlm.app.core.Wakefulness
 import com.whisperlm.app.core.di.AppScope
 import com.whisperlm.app.core.inWords
 import com.whisperlm.app.data.ChatRepository
@@ -60,6 +61,7 @@ class Mnemosyne @Inject constructor(
     private val chat: ChatRepository,
     private val models: ModelStore,
     private val llm: LlmEngine,
+    private val wakefulness: Wakefulness,
 ) {
     private val memory: StateFlow<Recall?> = combine(dialogues.memory, people.people) { lines, persons ->
         Recall(MemoryIndex(lines), lines, persons.associate { it.id to it.name })
@@ -155,6 +157,7 @@ class Mnemosyne @Inject constructor(
         lastAbout = about?.let { question to it }
         var said = ""
         var sources = emptyList<Source>()
+        val awake = wakefulness.hold("answer")
         try {
             val recall = memory.filterNotNull().first()
             val previous = history.lastOrNull { it.role == ChatRole.User }?.text
@@ -176,12 +179,12 @@ class Mnemosyne @Inject constructor(
                     }
                 }
             }
-            val awake = try {
+            val ready = try {
                 llm.wakeUp(urgent = true)
             } finally {
                 watcher.cancel()
             }
-            if (!awake) {
+            if (!ready) {
                 _error.value = (llm.state.value as? LlmState.Failed)?.reason ?: "Το μοντέλο συνομιλίας δεν άνοιξε."
                 return
             }
@@ -227,6 +230,7 @@ class Mnemosyne @Inject constructor(
                 if (text.isNotEmpty()) chat.addAnswer(text, if (admitsIgnorance(text)) emptyList() else sources.take(MAX_SOURCES))
                 _thinking.value = null
             }
+            awake.close()
         }
     }
 
