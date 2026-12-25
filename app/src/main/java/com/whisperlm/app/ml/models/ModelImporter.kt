@@ -2,6 +2,7 @@ package com.whisperlm.app.ml.models
 
 import android.net.Uri
 import com.whisperlm.app.core.di.AppScope
+import com.whisperlm.app.core.inWords
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -45,7 +46,7 @@ class ModelImporter @Inject constructor(private val store: ModelStore, @AppScope
                         throw e
                     } catch (e: Exception) {
                         // The other files may still be good.
-                        failure = e.message ?: "Το αρχείο δεν διαβάζεται."
+                        failure = e.inWords("Το αρχείο δεν διαβάζεται.")
                     }
                 }
                 _state.value = failure?.let { ModelImport(0f, it) }

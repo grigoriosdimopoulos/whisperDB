@@ -2,9 +2,11 @@ package com.whisperlm.app.processing
 
 import android.app.ActivityManager
 import android.content.Context
+import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.Notifications
 import com.whisperlm.app.core.di.AppScope
 import com.whisperlm.app.core.files.AppFiles
+import com.whisperlm.app.core.inWords
 import com.whisperlm.app.core.settings.AppSettings
 import com.whisperlm.app.data.DialogueRepository
 import com.whisperlm.app.data.PeopleRepository
@@ -124,13 +126,10 @@ class Processor @Inject constructor(
         wake()
     }
 
-    /** Must be called before a dialogue is deleted. */
-    suspend fun cancel(id: Long) {
+    /** Lets go of a dialogue that is being deleted. What still runs for it ends at the next opportunity and is not stored. */
+    fun cancel(id: Long) {
         abandoned += id
-        current?.takeIf { it.first == id }?.second?.let { job ->
-            job.cancel()
-            job.join()
-        }
+        current?.takeIf { it.first == id }?.second?.cancel()
         _progress.update { it - id }
         _errors.update { it - id }
     }
@@ -165,8 +164,8 @@ class Processor @Inject constructor(
         val dialogue = dialogues.get(id) ?: return
         val job = currentCoroutineContext().job
         try {
-            val audio = files.recording(dialogue.audioFile ?: error("Η ηχογράφηση λείπει."))
-            check(audio.exists()) { "Η ηχογράφηση λείπει." }
+            val audio = files.recording(dialogue.audioFile ?: throw Complaint("Η ηχογράφηση λείπει."))
+            if (!audio.exists()) throw Complaint("Η ηχογράφηση λείπει.")
             // The chat model and whisper together may not fit into the memory of a small phone.
             if (memoryIsTight()) llm.sleep()
 
@@ -209,7 +208,8 @@ class Processor @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _errors.update { it + (id to (e.message ?: "Κάτι πήγε στραβά.")) }
+            if (id in abandoned) return
+            _errors.update { it + (id to e.inWords("Κάτι πήγε στραβά.")) }
             dialogues.markFailed(id)
         } finally {
             _progress.update { it - id }
@@ -240,5 +240,5 @@ class Processor @Inject constructor(
         return info.lowMemory || info.availMem < 3L shl 30
     }
 
-    private fun report(id: Long, progress: Progress) = _progress.update { it + (id to progress) }
+    private fun report(id: Long, progress: Progress) = _progress.update { if (id in abandoned) it else it + (id to progress) }
 }

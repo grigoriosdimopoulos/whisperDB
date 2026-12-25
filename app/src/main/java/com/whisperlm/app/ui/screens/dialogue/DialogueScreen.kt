@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whisperlm.app.core.audio.PlaybackState
+import com.whisperlm.app.core.inWords
 import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.domain.DialogueState
 import com.whisperlm.app.domain.Line
@@ -172,7 +173,7 @@ fun DialogueScreen(model: DialogueModel, at: Long, back: (() -> Unit)?, onGone: 
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    messages.show(e.message ?: "Δεν αποθηκεύτηκε.", Glyphs.Warning)
+                    messages.show(e.inWords("Δεν αποθηκεύτηκε."), Glyphs.Warning)
                 }
             }
         }

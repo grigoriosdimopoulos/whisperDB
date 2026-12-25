@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -158,14 +159,20 @@ fun HearingContent(recording: RecordingState, importing: ImportState?, forming: 
     BrainMood(Region.Auditory, dim = if (active != null) 0.42f else 0.30f, activity = if (active != null && !active.paused) 0.35f else 0.1f)
     var forget by remember { mutableStateOf(false) }
 
+    // On a short screen the cell makes room for the words and buttons below it.
+    val edges = screenPadding(withBar = true)
+    val below = if (active != null) 332.dp else 236.dp
+    val free = LocalWindowInfo.current.containerDpSize.height - edges.calculateTopPadding() - edges.calculateBottomPadding() - below
+    val size by animateDpAsState(free.coerceIn(190.dp, if (active != null) 330.dp else 296.dp), spring(0.6f, 120f), label = "cell")
+
     Column(
-        Modifier.fillMaxSize().fadingAtBars(withBar = true).verticalScroll(rememberScrollState()).padding(screenPadding(withBar = true)),
+        Modifier.fillMaxSize().fadingAtBars(withBar = true).verticalScroll(rememberScrollState()).padding(edges),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         SectionTitle("ΑΚΟΗ", if (active != null) "Ακούω και κρατάω" else "Κράτησε μια συνομιλία για πάντα", Modifier.padding(start = 0.dp))
-        Spacer(Modifier.weight(1f).height(8.dp))
+        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.weight(1f))
 
-        val size by animateDpAsState(if (active != null) 330.dp else 296.dp, spring(0.6f, 120f), label = "cell")
         Box(Modifier.size(size), contentAlignment = Alignment.Center) {
             HearingCell({ level }, if (active == null) CellMood.Rest else if (active.paused) CellMood.Paused else CellMood.Hearing, Modifier.fillMaxSize())
             // The cell swells beyond this circle, so the circle must not cut it.
@@ -224,7 +231,8 @@ fun HearingContent(recording: RecordingState, importing: ImportState?, forming: 
         AnimatedVisibility(active == null && recording !is RecordingState.Saving, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             InkButton("Από αρχείο ήχου", actions.import, Modifier.padding(top = 18.dp), icon = Glyphs.Import, style = ButtonStyle.Quiet)
         }
-        Spacer(Modifier.weight(1f).height(18.dp))
+        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(16.dp))
 
         Column(Modifier.widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val problem = (recording as? RecordingState.Failed)?.reason ?: importing?.error

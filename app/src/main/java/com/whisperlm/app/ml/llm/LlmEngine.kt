@@ -1,5 +1,7 @@
 package com.whisperlm.app.ml.llm
 
+import android.os.SystemClock
+import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.settings.AppSettings
 import com.whisperlm.app.core.settings.GpuMode
 import com.whisperlm.app.ml.NativeRuntime
@@ -10,6 +12,7 @@ import com.whisperlm.app.processing.KeepAlive
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -20,14 +23,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class LlmMessage(val role: String, val content: String) {
@@ -91,9 +97,9 @@ data class LlmStats(
 }
 
 /**
- * The chat model. Everything that touches it runs on one thread of its own, in
- * order: loading, answering, unloading. Nothing can pull the model away while it
- * is speaking.
+ * The chat model. Everything that touches it runs on one thread of its own and
+ * takes turns: loading, measuring, answering, unloading. Nothing can pull the
+ * model away while it is speaking.
  */
 @Singleton
 class LlmEngine @Inject constructor(
@@ -105,6 +111,9 @@ class LlmEngine @Inject constructor(
 ) {
     private val dispatcher = Executors.newSingleThreadExecutor { Thread(it, "mneme-llm") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    /** The thread alone is not enough: while one task reads a setting, another could slip in. */
+    private val turn = Mutex()
 
     private val _state = MutableStateFlow<LlmState>(LlmState.Asleep)
     val state: StateFlow<LlmState> = _state
@@ -119,58 +128,103 @@ class LlmEngine @Inject constructor(
 
     @Volatile private var loaded: LoadedModel? = null
     @Volatile private var currentStop = AtomicBoolean()
-    private var gpuTest: Job? = null
 
-    /** Loads the active model if it is not in memory already. */
-    suspend fun wakeUp(): Boolean = withContext(dispatcher) { ensureLoaded() }
+    /** Counts every [stop]. A measurement during which it changed was cut short and says nothing. */
+    private val stops = AtomicInteger()
+    @Volatile private var gpuTest: Job? = null
+    @Volatile private var quiet: Job? = null
 
-    fun wakeUpInBackground() {
-        scope.launch { ensureLoaded() }
+    /** The beginning of every conversation, to be read again when a measurement has wiped it out. */
+    @Volatile private var beginning: List<LlmMessage>? = null
+
+    /**
+     * Loads the active model if it is not in memory already. With [urgent], somebody is
+     * waiting for an answer: then nothing is measured, and a running test is broken off.
+     */
+    suspend fun wakeUp(urgent: Boolean = false): Boolean = withContext(dispatcher) {
+        if (urgent) breakOffTest()
+        turn.withLock { ensureLoaded(measure = !urgent) }.also { if (it && !urgent) measureWhenQuiet() }
     }
 
-    fun sleep() {
-        stop()
-        scope.launch { unload() }
+    /** Gives the memory back, after an answer that is being made. */
+    suspend fun sleep() = withContext(dispatcher) {
+        breakOffTest()
+        if (!_answering.value) stop()
+        turn.withLock { unload() }
     }
 
     /** The active model was changed or removed. */
     suspend fun reload(): Boolean = withContext(dispatcher) {
-        unload()
-        ensureLoaded()
+        breakOffTest()
+        if (!_answering.value) stop()
+        turn.withLock {
+            unload()
+            ensureLoaded(measure = true)
+        }
     }
 
     /** Finds out, in a process of its own, whether the graphics processor is right and faster. */
+    @Synchronized
     fun testGpu() {
         if (gpuTest?.isActive == true) return
         gpuTest = scope.launch {
-            if (settings.current().gpu == GpuMode.Never || !ensureLoaded()) return@launch
-            val file = loaded!!.file
-            val before = (loaded!!.tuning ?: return@launch).copy(gpu = Tuning.GpuResult.Untested)
-            // One model in the memory is enough.
-            unload()
-            _testingGpu.value = true
-            try {
-                // Stays like this if the driver takes the whole phone down.
-                settings.setTuning(file.name, before.copy(gpu = Tuning.GpuResult.Crashed).serialize())
-                val after = gpu.run(file, before)
-                settings.setTuning(file.name, after.serialize())
-            } catch (e: CancellationException) {
-                withContext(NonCancellable) { settings.setTuning(file.name, before.serialize()) }
-                throw e
-            } finally {
-                _testingGpu.value = false
+            turn.withLock {
+                if (settings.current().gpu == GpuMode.Never || !ensureLoaded(measure = true)) return@launch
+                val file = loaded!!.file
+                val before = (loaded!!.tuning ?: return@launch).copy(gpu = Tuning.GpuResult.Untested)
+                // One model in the memory is enough.
+                unload()
+                _testingGpu.value = true
+                _state.value = LlmState.Tuning
+                try {
+                    // Stays like this if the driver takes the whole phone down.
+                    settings.setTuning(file.name, before.copy(gpu = Tuning.GpuResult.Crashed).serialize())
+                    val after = gpu.run(file, before)
+                    // Next to a recording that is being written down, nothing is as fast as it could be.
+                    val fair = after.gpu != Tuning.GpuResult.Works || !keepAlive.busy.value
+                    settings.setTuning(file.name, (if (fair) after else before).serialize())
+                } catch (e: CancellationException) {
+                    withContext(NonCancellable) { settings.setTuning(file.name, before.serialize()) }
+                    throw e
+                } finally {
+                    _testingGpu.value = false
+                }
+                if (ensureLoaded(measure = false)) readBeginning()
             }
-            ensureLoaded()
         }
+    }
+
+    /** What is not known yet about this phone is found out as soon as nobody has needed the model for a while. */
+    private fun measureWhenQuiet() {
+        quiet?.cancel()
+        quiet = scope.launch {
+            delay(QUIET_MS)
+            if (keepAlive.busy.value || _answering.value || loaded == null) return@launch
+            if (loaded?.tuning == null) turn.withLock { if (ensureLoaded(measure = true)) readBeginning() }
+            if (loaded?.tuning?.gpu == Tuning.GpuResult.Untested && settings.current().gpu == GpuMode.Auto) testGpu()
+        }
+    }
+
+    /** The test of the graphics processor can be done another time. */
+    private suspend fun breakOffTest() {
+        quiet?.cancel()
+        gpuTest?.takeIf { it.isActive }?.cancelAndJoin()
     }
 
     fun stop() {
         currentStop.set(true)
+        stops.incrementAndGet()
         if (loaded != null) LlamaNative.nativeCancel()
     }
 
     /** Reads the fixed beginning of every conversation ahead of the first question. */
     suspend fun warmUp(messages: List<LlmMessage>) = withContext(dispatcher) {
+        beginning = messages
+        readBeginning()
+    }
+
+    private fun readBeginning() {
+        val messages = beginning ?: return
         if (loaded != null) LlamaNative.nativeWarmUp(messages.roles(), messages.contents())
     }
 
@@ -187,50 +241,21 @@ class LlmEngine @Inject constructor(
         val stopped = AtomicBoolean()
         currentStop = stopped
         val job = scope.launch {
-            _answering.value = true
-            try {
-                if (!ensureLoaded()) {
-                    close(IllegalStateException((_state.value as? LlmState.Failed)?.reason ?: "Δεν υπάρχει μοντέλο συνομιλίας."))
-                    return@launch
+            breakOffTest()
+            turn.withLock {
+                _answering.value = true
+                try {
+                    answer(messages, maxTokens, temperature, stopped)
+                    close()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    close(e)
+                } finally {
+                    _answering.value = false
                 }
-                val thinking = ThinkFilter()
-                val result = LlamaNative.nativeGenerate(
-                    messages.roles(), messages.contents(), maxTokens, temperature, 40, 0.92f, 0.05f, 1.07f, 0,
-                    object : LlamaNative.GenerateListener {
-                        override fun onPrompt(done: Int, total: Int): Boolean {
-                            trySend(LlmEvent.Reading(done, total))
-                            return !stopped.get()
-                        }
-
-                        override fun onText(utf8: ByteArray): Boolean {
-                            val visible = thinking.push(String(utf8, Charsets.UTF_8))
-                            if (visible.isNotEmpty()) trySend(LlmEvent.Text(visible))
-                            return !stopped.get()
-                        }
-                    },
-                )
-                if (result == null) {
-                    close(IllegalStateException("Η απάντηση διακόπηκε από σφάλμα."))
-                    return@launch
-                }
-                val rest = thinking.finish()
-                if (rest.isNotEmpty()) trySend(LlmEvent.Text(rest))
-                trySend(
-                    LlmEvent.Finished(
-                        LlmStats(
-                            result[0].toInt(), result[1].toInt(), result[2].toInt(), result[3].toInt(),
-                            result[4] / 1000, result[5] / 1000,
-                        ),
-                    ),
-                )
-                close()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                close(e)
-            } finally {
-                _answering.value = false
             }
+            measureWhenQuiet()
         }
         awaitClose {
             if (job.isActive) {
@@ -240,33 +265,61 @@ class LlmEngine @Inject constructor(
         }
     }.buffer(Channel.UNLIMITED)
 
-    private suspend fun ensureLoaded(): Boolean {
-        // Somebody is waiting for the model: the test can be done another time.
-        gpuTest?.takeIf { it.isActive && it !== currentCoroutineContext()[Job] }?.cancelAndJoin()
+    private suspend fun ProducerScope<LlmEvent>.answer(messages: List<LlmMessage>, maxTokens: Int, temperature: Float, stopped: AtomicBoolean) {
+        if (!ensureLoaded(measure = false)) {
+            throw Complaint((_state.value as? LlmState.Failed)?.reason ?: "Δεν υπάρχει μοντέλο συνομιλίας.")
+        }
+        val thinking = ThinkFilter()
+        val result = LlamaNative.nativeGenerate(
+            messages.roles(), messages.contents(), maxTokens, temperature, 40, 0.92f, 0.05f, 1.07f, 0,
+            object : LlamaNative.GenerateListener {
+                override fun onPrompt(done: Int, total: Int): Boolean {
+                    trySend(LlmEvent.Reading(done, total))
+                    return !stopped.get()
+                }
+
+                override fun onText(utf8: ByteArray): Boolean {
+                    val visible = thinking.push(String(utf8, Charsets.UTF_8))
+                    if (visible.isNotEmpty()) trySend(LlmEvent.Text(visible))
+                    return !stopped.get()
+                }
+            },
+        ) ?: throw Complaint("Η απάντηση διακόπηκε από σφάλμα.")
+        val rest = thinking.finish()
+        if (rest.isNotEmpty()) trySend(LlmEvent.Text(rest))
+        trySend(
+            LlmEvent.Finished(
+                LlmStats(result[0].toInt(), result[1].toInt(), result[2].toInt(), result[3].toInt(), result[4] / 1000, result[5] / 1000),
+            ),
+        )
+    }
+
+    private suspend fun ensureLoaded(measure: Boolean): Boolean {
         val file = store.active(ModelKind.Chat)
         if (file == null) {
             unload()
             _state.value = LlmState.Missing
             return false
         }
-        loaded?.let { if (it.file == file) return true }
-        unload()
-        if (!runtime.available) {
-            _state.value = LlmState.Failed("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
-            return false
+        if (loaded?.file != file) {
+            unload()
+            if (!runtime.available) {
+                _state.value = LlmState.Failed("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
+                return false
+            }
+            distrustGpuAfterCrash()
+            val tuning = settings.tuning(file.name)?.let(Tuning::parse)?.takeIf { it.fileSize == file.length() && it.measured }
+            val wantGpu = settings.current().gpu == GpuMode.Auto && tuning?.gpuWins == true && runtime.initGpu() != null
+            if (!load(file, tuning, wantGpu) && !(wantGpu && load(file, tuning, false))) return false
         }
 
-        distrustGpuAfterCrash()
-        val tuning = settings.tuning(file.name)?.let(Tuning::parse)?.takeIf { it.fileSize == file.length() }
-        val wantGpu = settings.current().gpu == GpuMode.Auto && tuning?.gpuWins == true && runtime.initGpu() != null
-        if (!load(file, tuning, wantGpu) && !(wantGpu && load(file, tuning, false))) return false
-
         // While a recording is being written down, a measurement would only show how busy the phone is.
-        if ((tuning == null || tuning.threads == 0) && !keepAlive.busy.value) {
+        if (measure && loaded?.tuning == null && !keepAlive.busy.value) {
             _state.value = LlmState.Tuning
-            val found = tuneThreads(file)
-            settings.setTuning(file.name, found.serialize())
-            loaded = loaded?.copy(tuning = found, threads = found.threads)
+            tuneThreads(file)?.let { found ->
+                settings.setTuning(file.name, found.serialize())
+                loaded = loaded?.copy(tuning = found, threads = found.threads)
+            }
         }
         _state.value = LlmState.Ready(loaded!!)
         return true
@@ -316,8 +369,11 @@ class LlmEngine @Inject constructor(
     /**
      * More threads are not always faster: writing an answer waits for memory, and
      * every phone has a different mix of cores. A second of measuring beats any rule.
+     * Null if it was interrupted; the usual numbers will do until the next time.
      */
-    private fun tuneThreads(file: File): Tuning {
+    private fun tuneThreads(file: File): Tuning? {
+        val stopsBefore = stops.get()
+        val started = SystemClock.elapsedRealtime()
         val fast = runtime.cores.second
         val candidates = listOf(fast - 2, fast - 1, fast).map { it.coerceIn(2, 8) }.distinct()
         var bestThreads = candidates.first()
@@ -327,6 +383,10 @@ class LlmEngine @Inject constructor(
         for (n in candidates) {
             LlamaNative.nativeSetThreads(n, n)
             val speed = LlamaNative.nativeBench(64, 8)
+            if (stops.get() != stopsBefore || keepAlive.busy.value) {
+                LlamaNative.nativeSetThreads(0, 0)
+                return null
+            }
             // A little more speed is not worth one more hot core.
             if (speed[1] > bestSpeed * 1.04f) {
                 bestSpeed = speed[1]
@@ -336,6 +396,8 @@ class LlmEngine @Inject constructor(
                 bestBatchSpeed = speed[0]
                 bestBatch = n
             }
+            // A model that is much too large for this phone must not keep it busy for minutes.
+            if (SystemClock.elapsedRealtime() - started > PATIENCE_MS) break
         }
         LlamaNative.nativeSetThreads(bestThreads, bestBatch)
         return Tuning(file.length(), bestThreads, bestBatch, bestBatchSpeed, bestSpeed)
@@ -362,6 +424,8 @@ class LlmEngine @Inject constructor(
 
     private companion object {
         const val CONTEXT_SIZE = 4096
+        const val PATIENCE_MS = 12_000L
+        const val QUIET_MS = 5_000L
         /** Everyday words, to see how well a model knows them. */
         const val GREEK = "Η μνήμη κρατά όσα είπαμε χθες το βράδυ, και αύριο θα τα θυμηθούμε μαζί με τους φίλους μας."
     }

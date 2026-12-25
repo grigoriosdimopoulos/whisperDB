@@ -9,9 +9,9 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import com.whisperlm.app.core.Complaint
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.SimpleDateFormat
@@ -35,10 +35,10 @@ class AudioImporter @Inject constructor(@ApplicationContext private val context:
         val extractor = MediaExtractor()
         try {
             context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { extractor.setDataSource(it) }
-                ?: throw IOException("Το αρχείο δεν ανοίγει.")
+                ?: throw Complaint("Το αρχείο δεν ανοίγει.")
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: throw IOException("Αυτό το αρχείο δεν έχει ήχο.")
+            } ?: throw Complaint("Αυτό το αρχείο δεν έχει ήχο.")
             extractor.selectTrack(track)
             val format = extractor.getTrackFormat(track)
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
@@ -51,7 +51,7 @@ class AudioImporter @Inject constructor(@ApplicationContext private val context:
                     if (durationUs > 0) onProgress((positionUs.toFloat() / durationUs).coerceIn(0f, 1f))
                 }
                 sink.finish()
-                if (writer.samples < SAMPLE_RATE / 2) throw IOException("Αυτό το αρχείο δεν έχει ήχο που να διαβάζεται.")
+                if (writer.samples < SAMPLE_RATE / 2) throw Complaint("Αυτό το αρχείο δεν έχει ήχο που να διαβάζεται.")
                 ImportedAudio(name, date, writer.samples * 1000 / SAMPLE_RATE, waveform.build())
             }
         } catch (e: Exception) {

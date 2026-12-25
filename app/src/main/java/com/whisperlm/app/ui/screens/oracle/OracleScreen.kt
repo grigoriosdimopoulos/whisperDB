@@ -269,15 +269,22 @@ private fun Welcome(state: OracleState, actions: OracleActions) {
     ) {
         ThinkingNet(Modifier.size(148.dp, 84.dp), hurry = 0.6f)
         Text(
-            if (memory.dialogues == 0) "Η μνήμη είναι ακόμα άδεια" else "Τι θέλεις να θυμηθείς;", style = MaterialTheme.typography.headlineSmall, color = Ink.Text, textAlign = TextAlign.Center,
+            when {
+                memory.dialogues > 0 -> "Τι θέλεις να θυμηθείς;"
+                memory.forming > 1 -> "Οι πρώτες αναμνήσεις σχηματίζονται"
+                memory.forming == 1 -> "Η πρώτη ανάμνηση σχηματίζεται"
+                else -> "Η μνήμη είναι ακόμα άδεια"
+            },
+            style = MaterialTheme.typography.headlineSmall, color = Ink.Text, textAlign = TextAlign.Center,
         )
         EpigraphView(if (memory.dialogues == 0) Epigraph.Aristotle else Epigraph.Plato, Modifier.widthIn(max = 420.dp))
         if (memory.dialogues == 0) {
             Text(
-                "Ηχογράφησε μια συνομιλία ή φέρε ένα αρχείο ήχου. Μετά ρώτα με ό,τι θέλεις για όσα ειπώθηκαν.",
+                if (memory.forming > 0) "Γράφω όσα ειπώθηκαν. Μόλις τελειώσω, ρώτα με ό,τι θέλεις."
+                else "Ηχογράφησε μια συνομιλία ή φέρε ένα αρχείο ήχου. Μετά ρώτα με ό,τι θέλεις για όσα ειπώθηκαν.",
                 Modifier.widthIn(max = 420.dp), style = MaterialTheme.typography.bodyMedium, color = Ink.Soft, textAlign = TextAlign.Center,
             )
-            InkButton("Πρώτη ανάμνηση", actions.record, icon = Glyphs.Mic)
+            InkButton(if (memory.forming > 0) "Κι άλλη ανάμνηση" else "Πρώτη ανάμνηση", actions.record, icon = Glyphs.Mic)
         } else {
             FlowRow(
                 Modifier.widthIn(max = 520.dp), horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(9.dp),

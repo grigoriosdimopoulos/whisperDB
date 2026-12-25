@@ -51,6 +51,6 @@ class MnemeApp : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // Nobody is looking and nothing is being answered: give the gigabytes back.
-        if (level >= TRIM_MEMORY_BACKGROUND && isMain && mnemosyne.get().thinking.value == null) llm.get().sleep()
+        if (level >= TRIM_MEMORY_BACKGROUND && isMain && mnemosyne.get().thinking.value == null) scope.get().launch { llm.get().sleep() }
     }
 }

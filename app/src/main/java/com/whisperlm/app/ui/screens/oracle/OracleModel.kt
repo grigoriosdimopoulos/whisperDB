@@ -47,8 +47,8 @@ data class Exchange(val messages: List<ChatMessage>, val thinking: Thinking?) {
     }
 }
 
-/** What there is to talk about. */
-data class Memory(val dialogues: Int, val suggestions: List<String>)
+/** What there is to talk about, and how many conversations are still being written down. */
+data class Memory(val dialogues: Int, val suggestions: List<String>, val forming: Int = 0)
 
 @HiltViewModel
 class OracleModel @Inject constructor(
@@ -71,9 +71,10 @@ class OracleModel @Inject constructor(
     val chatModel: StateFlow<String?> = models.models.map { list -> list.firstOrNull { it.kind == ModelKind.Chat && it.active }?.name.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    val memory: StateFlow<Memory?> = combine(dialogues.dialogues, people.people) { d, p ->
+    val memory: StateFlow<Memory?> = combine(dialogues.dialogues, people.people, models.models) { d, p, m ->
         val ready = d.filter { it.state == DialogueState.Ready }
-        Memory(ready.size, suggest(ready, p))
+        val hears = m.any { it.kind == ModelKind.Speech && it.active }
+        Memory(ready.size, suggest(ready, p), if (hears) d.count { it.state == DialogueState.Waiting } else 0)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun ask(question: String) = mnemosyne.ask(question)

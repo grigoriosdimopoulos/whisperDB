@@ -100,6 +100,10 @@ class ScreensTest {
 
     @Test fun oracleEmpty() = shot("oracle-empty", Tab.Oracle) { OracleContent(OracleState(Exchange(emptyList(), null), chatModel = "", memory = Memory(0, emptyList())), OracleActions()) }
 
+    @Test fun oracleForming() = shot("oracle-forming", Tab.Oracle) {
+        OracleContent(OracleState(Exchange(emptyList(), null), chatModel = "gemma", memory = Memory(0, emptyList(), forming = 2)), OracleActions())
+    }
+
     @Test fun oracleWelcome() = shot("oracle-welcome", Tab.Oracle) {
         OracleContent(
             answered.copy(exchange = Exchange(emptyList(), null), memory = Memory(4, listOf("Τι είπαμε σήμερα;", "Τι είπαμε χθες;", "Γιώργος: τι είπε τελευταία;", "Τι συμφωνήσαμε να κάνουμε;", "Ποια ραντεβού αναφέραμε;"))),
@@ -207,6 +211,14 @@ class ScreensTest {
 
     @Test @Config(qualifiers = "w700dp-h823dp-420dpi") fun wideOracle() = shot("wide-oracle", Tab.Oracle, true) { OracleContent(answered, OracleActions()) }
     @Test @Config(qualifiers = "w700dp-h823dp-420dpi") fun widePeople() = shot("wide-people", Tab.People, true) { PeopleContent(circle, PeopleActions()) }
+    @Test @Config(qualifiers = "w360dp-h700dp-420dpi") fun shortHearing() = shot("short-hearing", Tab.Hearing) {
+        HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), true, HearingActions())
+    }
+
+    @Test @Config(qualifiers = "w360dp-h700dp-420dpi") fun shortHearingRest() = shot("short-hearing-rest", Tab.Hearing) {
+        HearingContent(RecordingState.Idle, null, listOf(Forming(Sample.dialogues[1], Progress(Stage.Words, 0.45f, voices = 2))), true, HearingActions())
+    }
+
     @Test @Config(qualifiers = "w700dp-h823dp-420dpi") fun wideHearing() = shot("wide-hearing", Tab.Hearing, true) {
         HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), true, HearingActions())
     }

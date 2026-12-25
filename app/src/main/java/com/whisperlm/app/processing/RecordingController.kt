@@ -14,6 +14,7 @@ import com.whisperlm.app.core.audio.AudioImporter
 import com.whisperlm.app.core.audio.Recorder
 import com.whisperlm.app.core.di.AppScope
 import com.whisperlm.app.core.files.AppFiles
+import com.whisperlm.app.core.inWords
 import com.whisperlm.app.data.DialogueRepository
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -174,7 +176,7 @@ class RecordingController @Inject constructor(
                     } catch (e: Exception) {
                         // The other files may still be good.
                         target.delete()
-                        failure = e.message ?: "Το αρχείο δεν διαβάζεται."
+                        failure = e.inWords("Το αρχείο δεν διαβάζεται.")
                     }
                 }
                 _importing.value = failure?.let { ImportState(0f, it) }
@@ -216,23 +218,23 @@ class RecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val type = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        when (intent?.action) {
+            ACTION_PAUSE -> controller.togglePause()
+            ACTION_STOP -> controller.stop()
+        }
+        val now = controller.state.value as? RecordingState.Active
         val shown = runCatching {
-            ServiceCompat.startForeground(this, Notifications.RECORDING, notifications.recording(0, false), type)
+            ServiceCompat.startForeground(this, Notifications.RECORDING, notifications.recording(now?.elapsedMs ?: 0, now?.paused == true), type)
         }.isSuccess
-        if (intent?.action == ACTION_STOP) controller.stop()
         if (!shown) {
             stopSelf()
             return START_NOT_STICKY
         }
         scope.coroutineContext.cancelChildren()
         scope.launch {
-            var shownSecond = -1L
-            controller.state.collect { state ->
+            controller.state.distinctUntilChangedBy { if (it is RecordingState.Active) it.paused else it }.collect { state ->
                 when (state) {
-                    is RecordingState.Active -> if (state.elapsedMs / 1000 != shownSecond) {
-                        shownSecond = state.elapsedMs / 1000
-                        notifications.update(Notifications.RECORDING, notifications.recording(state.elapsedMs, state.paused))
-                    }
+                    is RecordingState.Active -> notifications.update(Notifications.RECORDING, notifications.recording(state.elapsedMs, state.paused))
                     // Only the service itself knows when it is safe to stop it.
                     is RecordingState.Idle, is RecordingState.Failed -> stopSelf(startId)
                     is RecordingState.Saving -> Unit
@@ -249,5 +251,6 @@ class RecordingService : Service() {
 
     companion object {
         const val ACTION_STOP = "stop"
+        const val ACTION_PAUSE = "pause"
     }
 }

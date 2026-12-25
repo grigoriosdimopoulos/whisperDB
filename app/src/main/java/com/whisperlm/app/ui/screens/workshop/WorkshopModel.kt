@@ -76,7 +76,10 @@ class WorkshopModel @Inject constructor(
     fun delete(model: ModelFile) {
         viewModelScope.launch {
             // Nothing may still be reading from the file.
-            if (model.kind == ModelKind.Chat && model.active) llm.sleep()
+            if (model.kind == ModelKind.Chat && model.active) {
+                llm.stop()
+                llm.sleep()
+            }
             store.delete(model)
         }
     }

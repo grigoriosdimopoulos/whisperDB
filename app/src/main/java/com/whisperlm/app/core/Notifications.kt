@@ -44,12 +44,18 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ACCENT)
             .setContentTitle(if (paused) "Η ακοή περιμένει" else "Η Μνήμη ακούει")
-            .setContentText(DateUtils.formatElapsedTime(elapsedMs / 1000))
+            .setContentText(if (paused) "Σε παύση στο ${DateUtils.formatElapsedTime(elapsedMs / 1000)}" else "Δεν χάνεται λέξη, και με κλειστή οθόνη")
+            // This clock runs by itself; nothing has to be sent every second.
+            .setUsesChronometer(!paused)
+            .setShowWhen(!paused)
+            .setWhen(System.currentTimeMillis() - elapsedMs)
+            .setGroup(RECORDING_CHANNEL)
             .setContentIntent(openApp("hearing", 0))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(0, if (paused) "Συνέχεια" else "Παύση", service(RecordingService.ACTION_PAUSE))
             .addAction(0, "Τέλος", service(RecordingService.ACTION_STOP))
             .build()
 
@@ -65,6 +71,9 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
                 },
             )
             .setProgress(100, ((progress?.fraction ?: 0f) * 100).toInt(), progress == null || progress.fraction <= 0f)
+            .setShowWhen(false)
+            // Without a group of its own, Android would fold it together with a recording and hide one of them.
+            .setGroup(PROCESSING_CHANNEL)
             .setContentIntent(openApp("dialogues", 1))
             .setOngoing(true)
             .setOnlyAlertOnce(true)

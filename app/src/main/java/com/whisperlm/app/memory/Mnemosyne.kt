@@ -1,6 +1,7 @@
 package com.whisperlm.app.memory
 
 import com.whisperlm.app.core.di.AppScope
+import com.whisperlm.app.core.inWords
 import com.whisperlm.app.data.ChatRepository
 import com.whisperlm.app.data.DialogueRepository
 import com.whisperlm.app.data.PeopleRepository
@@ -176,7 +177,7 @@ class Mnemosyne @Inject constructor(
                 }
             }
             val awake = try {
-                llm.wakeUp()
+                llm.wakeUp(urgent = true)
             } finally {
                 watcher.cancel()
             }
@@ -219,7 +220,7 @@ class Mnemosyne @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _error.value = e.message ?: "Κάτι πήγε στραβά."
+            _error.value = e.inWords("Κάτι πήγε στραβά.")
         } finally {
             withContext(NonCancellable) {
                 val text = said.trim()

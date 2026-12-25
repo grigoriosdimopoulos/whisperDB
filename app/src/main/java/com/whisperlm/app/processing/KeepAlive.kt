@@ -67,13 +67,16 @@ class ProcessingService : Service() {
             return START_NOT_STICKY
         }
         scope.coroutineContext.cancelChildren()
-        scope.launch {
+        val news = scope.launch {
             processor.progress.sample(1_000).collect { all ->
                 all.values.maxByOrNull { it.stage.ordinal }?.let { notifications.update(Notifications.PROCESSING, notifications.processing(it)) }
             }
         }
         scope.launch {
             keepAlive.busy.first { !it }
+            // In this order: news that came after the end would leave a notification behind that nobody takes away.
+            news.cancel()
+            ServiceCompat.stopForeground(this@ProcessingService, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
         }
         return START_NOT_STICKY

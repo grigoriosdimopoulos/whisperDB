@@ -3,11 +3,11 @@ package com.whisperlm.app.ml.models
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.core.settings.AppSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
-import java.io.IOException
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -29,7 +29,7 @@ data class ModelFile(val kind: ModelKind, val file: File, val active: Boolean) {
     val sizeBytes: Long get() = file.length()
 }
 
-class WrongFileException(message: String) : IOException(message)
+class WrongFileException(message: String) : Complaint(message)
 
 /** The large models the person brings: copies them in, checks them, remembers which one is in use. */
 @Singleton
@@ -82,7 +82,7 @@ class ModelStore @Inject constructor(
         }
         val folder = folder(kind)
         if (size > 0 && folder.usableSpace < size + RESERVE) {
-            throw IOException("Δεν υπάρχει αρκετός χώρος: χρειάζονται ${gigabytes(size)} ελεύθερα.")
+            throw Complaint("Δεν υπάρχει αρκετός χώρος: χρειάζονται ${gigabytes(size)} ελεύθερα.")
         }
 
         val target = File(folder, name)
@@ -100,11 +100,11 @@ class ModelStore @Inject constructor(
                         copied += n
                         if (size > 0) onProgress((copied.toFloat() / size).coerceAtMost(1f))
                     }
-                    if (size > 0 && copied != size) throw IOException("Το αρχείο δεν αντιγράφηκε ολόκληρο. Δοκίμασε ξανά.")
+                    if (size > 0 && copied != size) throw Complaint("Το αρχείο δεν αντιγράφηκε ολόκληρο. Δοκίμασε ξανά.")
                 }
             }
             target.delete()
-            if (!part.renameTo(target)) throw IOException("Το αρχείο δεν μπόρεσε να αποθηκευτεί.")
+            if (!part.renameTo(target)) throw Complaint("Το αρχείο δεν μπόρεσε να αποθηκευτεί.")
         } finally {
             part.delete()
         }
@@ -135,7 +135,7 @@ class ModelStore @Inject constructor(
     private fun folder(kind: ModelKind): File =
         File(files.models, if (kind == ModelKind.Speech) "speech" else "chat").apply { mkdirs() }
 
-    private fun open(uri: Uri) = context.contentResolver.openInputStream(uri) ?: throw IOException("Το αρχείο δεν ανοίγει.")
+    private fun open(uri: Uri) = context.contentResolver.openInputStream(uri) ?: throw Complaint("Το αρχείο δεν ανοίγει.")
 
     private fun describe(uri: Uri): Pair<String, Long> {
         var name: String? = null

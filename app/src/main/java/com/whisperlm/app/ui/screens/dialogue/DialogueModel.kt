@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.audio.Player
 import com.whisperlm.app.core.audio.PlaybackState
 import com.whisperlm.app.core.files.AppFiles
@@ -22,8 +23,8 @@ import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -139,8 +140,11 @@ class DialogueModel @AssistedInject constructor(
         player.pause()
         _deleting.value = true
         viewModelScope.launch {
-            processor.cancel(id)
-            repository.delete(id)
+            // Also when somebody leaves this screen in the same moment.
+            withContext(NonCancellable) {
+                processor.cancel(id)
+                repository.delete(id)
+            }
             onGone()
         }
     }
@@ -167,8 +171,8 @@ class DialogueModel @AssistedInject constructor(
 
     /** Copies the sound to a place outside the app. */
     suspend fun exportSound(target: Uri) = withContext(Dispatchers.IO) {
-        val source = audio() ?: throw IOException("Η ηχογράφηση λείπει.")
-        val output = context.contentResolver.openOutputStream(target, "wt") ?: throw IOException("Δεν μπορώ να γράψω εκεί.")
+        val source = audio() ?: throw Complaint("Η ηχογράφηση λείπει.")
+        val output = context.contentResolver.openOutputStream(target, "wt") ?: throw Complaint("Δεν μπορώ να γράψω εκεί.")
         output.use { out -> source.inputStream().use { it.copyTo(out, 1 shl 16) } }
         Unit
     }

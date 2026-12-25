@@ -110,19 +110,21 @@ internal class BrainNetwork(seed: Int, count: Int) {
             val phi = acos(1 - 2 * (i + 0.5f) / count)
             val theta = PI.toFloat() * (1 + sqrt(5f)) * i + turn
             val direction = (Vec3(sin(phi) * cos(theta), sin(phi) * sin(theta), cos(phi)) + scatter(0.4f, 0.4f, 0.4f)).unit()
+            val length = 1.9f + random.nextFloat() * 2.8f
             branch(
-                id, cell.at + direction * (cell.radius * 0.55f), direction, 1.9f + random.nextFloat() * 2.8f,
-                cell.radius * (0.26f + random.nextFloat() * 0.16f), cell.radius * 0.6f, 0,
+                id, cell.at + direction * (cell.radius * ROOT), direction, length,
+                cell.radius * (0.26f + random.nextFloat() * 0.16f), cell.radius * ROOT, 0, fadeIn = cell.radius * (1 - ROOT) / length,
             )
         }
         sprite(cell.at, cell.radius, id, BODY, 0f, cell.seed)
     }
 
-    private fun branch(id: Int, from: Vec3, direction: Vec3, length: Float, radius: Float, distance: Float, level: Int) {
+    private fun branch(
+        id: Int, from: Vec3, direction: Vec3, length: Float, radius: Float, distance: Float, level: Int, fadeIn: Float = 0.1f,
+    ) {
         val steps = intArrayOf(20, 14, 9)[level]
         val points = curve(
-            from, direction, length, radius, radius * 0.1f, steps, if (level == 0) 0.2f else 0.26f, distance,
-            fadeIn = if (level == 0) 0f else 0.1f, fadeOut = 0.4f,
+            from, direction, length, radius, radius * 0.1f, steps, if (level == 0) 0.2f else 0.26f, distance, fadeIn, fadeOut = 0.4f,
         )
         fibers += Fiber(id, false, level, points)
         if (level >= 2) return
@@ -148,9 +150,10 @@ internal class BrainNetwork(seed: Int, count: Int) {
             val distance = (other.at - cell.at).length
             val direction = (other.at - cell.at + scatter(1f, 1f, 1f) * (distance * 0.35f)).unit()
             val goal = other.at + scatter(1f, 1f, 1f).unit() * (other.radius * 1.25f)
+            val length = distance * 1.08f
             val points = curve(
-                cell.at + direction * (cell.radius * 0.7f), direction, distance * 1.08f, cell.radius * 0.19f, cell.radius * 0.10f, 40, 0.13f,
-                cell.radius, fadeIn = 0f, fadeOut = 0.05f, goal = goal,
+                cell.at + direction * (cell.radius * ROOT), direction, length, cell.radius * 0.19f, cell.radius * 0.10f, 40, 0.13f,
+                cell.radius * ROOT, fadeIn = cell.radius * (1 - ROOT) / length, fadeOut = 0.05f, goal = goal,
             )
             fibers += Fiber(id, true, 0, points)
             val end = points.last()
@@ -235,6 +238,9 @@ internal class BrainNetwork(seed: Int, count: Int) {
         const val SYNAPSE = 1f
         const val PARTICLE = 2f
         private const val PARTICLES = 360
+
+        /** Branches begin deep inside the cell and fade in up to its surface, so nobody sees where they are cut off. */
+        private const val ROOT = 0.12f
         private val SIDES = floatArrayOf(-1f, 1f)
 
         /** Mostly cool tissue with a few warm cells in it: colour to share in percent. */

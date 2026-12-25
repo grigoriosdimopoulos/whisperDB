@@ -1,11 +1,11 @@
 package com.whisperlm.app.ml.whisper
 
+import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.ml.NativeRuntime
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -18,7 +18,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class NoModelException(message: String) : IOException(message)
+class NoModelException(message: String) : Complaint(message)
 
 /** Writes down what is said in a recording. One recording at a time, on its own thread. */
 @Singleton
@@ -69,15 +69,15 @@ class WhisperEngine @Inject constructor(
                         listener.onSegment(segment)
                     }
                 },
-            )?.let { String(it) } ?: throw IOException("Η μεταγραφή σταμάτησε από σφάλμα.")
+            )?.let { String(it) } ?: throw Complaint("Η μεταγραφή σταμάτησε από σφάλμα.")
             Transcript(detected, segments, speech)
         }
 
     /** Where somebody talks, without writing down what they say. Needs no whisper model. */
     suspend fun detectSpeech(audio: File): List<LongRange> = cancellable {
-        if (!runtime.available) throw IOException("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
+        if (!runtime.available) throw Complaint("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
         val spans = WhisperNative.nativeDetectSpeech(audio.path.toByteArray(), files.bundledModel(VAD).path.toByteArray())
-            ?: throw IOException("Η ηχογράφηση δεν διαβάζεται.")
+            ?: throw Complaint("Η ηχογράφηση δεν διαβάζεται.")
         (spans.indices step 2).map { spans[it]..spans[it + 1] }
     }
 
@@ -90,10 +90,10 @@ class WhisperEngine @Inject constructor(
         val file = store.active(ModelKind.Speech)
             ?: throw NoModelException("Δεν έχει οριστεί μοντέλο ακοής.")
         if (loaded == file) return
-        if (!runtime.available) throw IOException("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
+        if (!runtime.available) throw Complaint("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
         loaded = null
         if (!WhisperNative.nativeLoad(file.path.toByteArray())) {
-            throw IOException("Το μοντέλο ακοής δεν διαβάζεται. Ίσως δεν κατέβηκε ολόκληρο.")
+            throw Complaint("Το μοντέλο ακοής δεν διαβάζεται. Ίσως δεν κατέβηκε ολόκληρο.")
         }
         loaded = file
     }

@@ -17,6 +17,8 @@ data class Tuning(
     /** Time for a typical answer: read 700 tokens, write 90. */
     private fun seconds(prompt: Float, output: Float) = 700 / prompt.coerceAtLeast(0.1f) + 90 / output.coerceAtLeast(0.1f)
 
+    val measured: Boolean get() = threads > 0 && promptSpeed > 0 && outputSpeed > 0
+
     val gpuWins: Boolean
         get() = gpu == GpuResult.Works && seconds(gpuPromptSpeed, gpuOutputSpeed) < seconds(promptSpeed, outputSpeed) * 0.9f
 
