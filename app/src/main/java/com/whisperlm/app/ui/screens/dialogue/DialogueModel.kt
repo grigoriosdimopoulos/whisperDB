@@ -35,6 +35,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Where somebody is reading, to go on there after the phone has been folded or unfolded. */
+class ReadingPlace {
+    var item = 0
+    var offset = 0
+
+    /** The moment this visit has already been led to. */
+    var arrived: Long? = null
+}
+
 @HiltViewModel(assistedFactory = DialogueModel.Factory::class)
 class DialogueModel @AssistedInject constructor(
     @Assisted private val id: Long,
@@ -68,6 +77,8 @@ class DialogueModel @AssistedInject constructor(
         val byId = persons.associateBy { it.id }
         suggestions.forDialogue(id).mapNotNull { (speaker, person) -> byId[person]?.let { speaker to it } }.toMap()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val place = ReadingPlace()
 
     private val _deleting = MutableStateFlow(false)
     val deleting: StateFlow<Boolean> = _deleting

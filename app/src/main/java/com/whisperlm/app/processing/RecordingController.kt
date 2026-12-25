@@ -158,6 +158,7 @@ class RecordingController @Inject constructor(
     fun import(uris: List<Uri>) {
         scope.launch(Dispatchers.IO) {
             importQueue.withLock {
+                var failure: String? = null
                 for ((i, uri) in uris.withIndex()) {
                     val target = files.newRecording()
                     try {
@@ -165,17 +166,18 @@ class RecordingController @Inject constructor(
                         val sound = importer.importFrom(uri, target) { _importing.value = ImportState((i + it) / uris.size) }
                         val date = sound.recordedAt ?: System.currentTimeMillis()
                         val id = dialogues.create(target, sound.name.ifBlank { titleFor(date) }, date, sound.durationMs, sound.waveform)
-                        _importing.value = null
                         _saved.emit(id)
                         processor.wake()
                     } catch (e: CancellationException) {
                         target.delete()
                         throw e
                     } catch (e: Exception) {
+                        // The other files may still be good.
                         target.delete()
-                        _importing.value = ImportState(0f, e.message ?: "Το αρχείο δεν διαβάζεται.")
+                        failure = e.message ?: "Το αρχείο δεν διαβάζεται."
                     }
                 }
+                _importing.value = failure?.let { ImportState(0f, it) }
             }
         }
     }

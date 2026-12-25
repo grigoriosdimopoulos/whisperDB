@@ -9,7 +9,18 @@ plugins {
 }
 
 /** Phones need arm64-v8a. An emulator on a PC needs -Pabi=x86_64. */
-val abis = providers.gradleProperty("abi").getOrElse("arm64-v8a").split(',')
+val abi = providers.gradleProperty("abi").getOrElse("arm64-v8a")
+
+/**
+ * The parts of the engine that do the computing: one for every generation of processors, and one for
+ * the graphics processor. The app opens the one that fits while it runs. Nothing is linked to them, so
+ * they only get into the APK because they are named here; without them no model can be loaded.
+ */
+val plugins = if (abi == "arm64-v8a") {
+    listOf("armv8.0_1", "armv8.2_1", "armv8.2_2", "armv8.6_1", "armv9.0_1", "armv9.2_1", "armv9.2_2").map { "ggml-cpu-android_$it" } + "ggml-opencl"
+} else {
+    listOf("ggml-cpu")
+}
 
 android {
     namespace = "com.whisperlm.app"
@@ -24,10 +35,10 @@ android {
         versionName = "2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        ndk { abiFilters += abis }
+        ndk { abiFilters += abi }
         externalNativeBuild {
             cmake {
-                targets += "mneme"
+                targets += plugins + "mneme"
                 // Always optimised, also in debug builds: an unoptimised model is 20 times slower.
                 arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_shared")
                 if (providers.environmentVariable("USE_CCACHE").isPresent) {

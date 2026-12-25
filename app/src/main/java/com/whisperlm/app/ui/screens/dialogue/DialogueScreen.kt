@@ -57,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -221,13 +222,13 @@ fun DialogueScreen(model: DialogueModel, at: Long, back: (() -> Unit)?, onGone: 
             shown, lines.orEmpty(), model.progress.collectAsStateWithLifecycle().value, model.error.collectAsStateWithLifecycle().value,
             model.guesses.collectAsStateWithLifecycle().value, model.known.collectAsStateWithLifecycle().value,
         ),
-        playback, if (lines == null) null else at, actions,
+        playback, if (lines == null) null else at, actions, model.place,
     )
 }
 
 /** @param at null while the lines are still being loaded */
 @Composable
-fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long?, actions: DialogueActions) {
+fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long?, actions: DialogueActions, place: ReadingPlace = remember { ReadingPlace() }) {
     val dialogue = view.dialogue
     val ready = dialogue.state == DialogueState.Ready
     val playing by remember { derivedStateOf { playback.value.playing } }
@@ -244,7 +245,13 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
 
     val speakers = remember(dialogue.speakers) { dialogue.speakers.associateBy { it.index } }
     val lines = view.lines
-    val list = rememberLazyListState()
+    val list = rememberLazyListState(place.item, place.offset)
+    LaunchedEffect(list) {
+        snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { (item, offset) ->
+            place.item = item
+            place.offset = offset
+        }
+    }
 
     // The line that is being spoken.
     val current by remember(lines) {
@@ -255,10 +262,11 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
     }
     val density = LocalDensity.current
     // A search or an answer leads to its line.
-    var arrived by rememberSaveable { mutableStateOf(false) }
+    var arrived by rememberSaveable { mutableStateOf(place.arrived) }
     LaunchedEffect(at, lines.isEmpty()) {
-        if (at == null || arrived || lines.isEmpty()) return@LaunchedEffect
-        arrived = true
+        if (at == null || at == arrived || lines.isEmpty()) return@LaunchedEffect
+        arrived = at
+        place.arrived = at
         if (at < 0) return@LaunchedEffect
         val target = lines.indexOfLast { it.startMs <= at }.coerceAtLeast(0)
         delay(350)

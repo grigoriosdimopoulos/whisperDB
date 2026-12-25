@@ -35,20 +35,20 @@ class ModelImporter @Inject constructor(private val store: ModelStore, @AppScope
     fun add(uris: List<Uri>) {
         job = scope.launch {
             queue.withLock {
+                var failure: String? = null
                 for ((i, uri) in uris.withIndex()) {
                     _state.value = ModelImport(i / uris.size.toFloat())
                     try {
-                        val model = store.add(uri, null) { _state.value = ModelImport((i + it) / uris.size) }
-                        _state.value = null
-                        _arrived.emit(model)
+                        _arrived.emit(store.add(uri, null) { _state.value = ModelImport((i + it) / uris.size) })
                     } catch (e: CancellationException) {
                         _state.value = null
                         throw e
                     } catch (e: Exception) {
-                        _state.value = ModelImport(0f, e.message ?: "Το αρχείο δεν διαβάζεται.")
-                        return@withLock
+                        // The other files may still be good.
+                        failure = e.message ?: "Το αρχείο δεν διαβάζεται."
                     }
                 }
+                _state.value = failure?.let { ModelImport(0f, it) }
             }
         }
     }
