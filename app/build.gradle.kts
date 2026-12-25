@@ -1,48 +1,62 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
 }
 
+/** Phones need arm64-v8a. An emulator on a PC needs -Pabi=x86_64. */
+val abis = providers.gradleProperty("abi").getOrElse("arm64-v8a").split(',')
+
 android {
     namespace = "com.whisperlm.app"
-    compileSdk = 34
-    ndkVersion = "25.2.9519653"
+    compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.whisperlm.app"
+        applicationId = "com.mneme.app"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
-
+        targetSdk = 36
+        versionCode = 2
+        versionName = "2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // NDK / JNI for whisper.cpp and llama.cpp
+        ndk { abiFilters += abis }
         externalNativeBuild {
             cmake {
-                cppFlags += "-std=c++17 -O3 -DNDEBUG"
-                arguments += listOf(
-                    "-DANDROID_STL=c++_shared"
-                )
+                targets += "mneme"
+                // Always optimised, also in debug builds: an unoptimised model is 20 times slower.
+                arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_shared")
+                if (providers.environmentVariable("USE_CCACHE").isPresent) {
+                    arguments += listOf("-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache")
+                }
             }
         }
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+    }
+
+    signingConfigs {
+        // Android only installs an update that is signed with the same key as the installed app.
+        // This key is for installing builds by hand, on any computer; a store needs a private one.
+        create("shared") {
+            storeFile = rootProject.file("signing/mneme-sideload.keystore")
+            storePassword = "android"
+            keyAlias = "mneme"
+            keyPassword = "android"
         }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("shared")
+        }
         release {
             isMinifyEnabled = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-        }
-        debug {
-            isMinifyEnabled = false
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("shared")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 
@@ -51,90 +65,97 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
-    }
-
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.11"
+        buildConfig = true
     }
 
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+            version = "3.31.6"
         }
+    }
+
+    androidResources {
+        // ONNX Runtime and whisper read these files directly.
+        noCompress += listOf("onnx", "bin")
     }
 
     packaging {
-        resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        }
-        // Include native .so files
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         jniLibs {
+            // The processor plugins are opened by path, so they have to exist as files.
             useLegacyPackaging = true
+            // Only there to satisfy the linker; the real one belongs to the phone.
+            excludes += "**/libOpenCL.so"
         }
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_17
+        optIn.addAll(
+            "androidx.compose.animation.ExperimentalSharedTransitionApi",
+            "androidx.compose.foundation.ExperimentalFoundationApi",
+            "androidx.compose.foundation.layout.ExperimentalLayoutApi",
+            "androidx.compose.material3.ExperimentalMaterial3Api",
+            "androidx.compose.ui.text.ExperimentalTextApi",
+            "kotlinx.coroutines.ExperimentalCoroutinesApi",
+            "kotlinx.coroutines.FlowPreview",
+        )
+    }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
-    // Core
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.splashscreen)
     implementation(libs.androidx.activity.compose)
-
-    // Compose
-    implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.ui)
-    implementation(libs.androidx.ui.graphics)
-    implementation(libs.androidx.ui.tooling.preview)
-    implementation(libs.androidx.material3)
-    implementation(libs.androidx.material.icons.extended)
-
-    // Navigation
+    implementation(libs.bundles.lifecycle)
     implementation(libs.androidx.navigation.compose)
-
-    // Hilt
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
-    implementation(libs.hilt.navigation.compose)
-
-    // Room
-    implementation(libs.room.runtime)
-    implementation(libs.room.ktx)
-    ksp(libs.room.compiler)
-
-    // DataStore
-    implementation(libs.datastore.preferences)
-
-    // Media3 / ExoPlayer
-    implementation(libs.media3.exoplayer)
-    implementation(libs.media3.ui)
-    implementation(libs.media3.session)
-
-    // ONNX Runtime for speaker diarization
-    implementation(libs.onnxruntime.android)
-
-    // MediaPipe for LLM inference
-    implementation(libs.mediapipe.tasks.genai)
-
-    // Coroutines
+    implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.window)
     implementation(libs.kotlinx.coroutines.android)
 
-    // Debug
-    debugImplementation(libs.androidx.ui.tooling)
-    debugImplementation(libs.androidx.ui.test.manifest)
+    implementation(platform(libs.compose.bom))
+    implementation(libs.bundles.compose)
 
-    // Tests
+    implementation(libs.hilt.android)
+    implementation(libs.hilt.navigation.compose)
+    ksp(libs.hilt.compiler)
+
+    implementation(libs.bundles.room)
+    ksp(libs.room.compiler)
+
+    implementation(libs.media3.exoplayer)
+    implementation(libs.onnxruntime.android)
+
     testImplementation(libs.junit)
-    androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.espresso.core)
-    androidTestImplementation(platform(libs.androidx.compose.bom))
-    androidTestImplementation(libs.androidx.ui.test.junit4)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.onnxruntime.jvm)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    debugImplementation(libs.compose.ui.test.manifest)
 }

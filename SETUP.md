@@ -1,62 +1,70 @@
-# whisperLM — Model Setup Guide
+# Μνήμη
 
-whisperLM is fully offline. No internet connection is ever used. You must copy
-AI model files manually to your device before the app can transcribe or chat.
+Μια εφαρμογή Android που ακούει τις συζητήσεις σου, τις γράφει, ξεχωρίζει ποιος μίλησε και
+απαντά σε ό,τι τη ρωτήσεις γι' αυτές. Όλα γίνονται μέσα στο κινητό: η εφαρμογή δεν έχει καν
+άδεια για το διαδίκτυο.
 
-## Required: Whisper Speech-to-Text Model
+## Εγκατάσταση
 
-1. Download one of the following whisper.cpp compatible model files:
-   - `whisper-tiny.bin` (~75 MB) — fastest, lower accuracy for Greek
-   - `whisper-base.bin` (~142 MB) — good balance
-   - `whisper-small.bin` (~466 MB) — **recommended** for Greek + English
-   - `whisper-medium.bin` (~1.5 GB) — best accuracy, slower
+1. Στο GitHub άνοιξε **Actions → Build APK**, διάλεξε το τελευταίο πράσινο build και κατέβασε το
+   αρχείο `Mneme-…` από τα **Artifacts**. Είναι zip· μέσα έχει το `.apk`.
+2. Άνοιξε το `.apk` στο κινητό και επίτρεψε την εγκατάσταση από αυτή την πηγή.
 
-   Get them from: https://huggingface.co/ggerganov/whisper.cpp
-   (converted whisper.cpp `.bin` format)
+Χρειάζεται Android 8 ή νεότερο και επεξεργαστή 64 bit (arm64-v8a).
 
-2. Copy the file to your device storage (Downloads, USB, etc.)
+Εγκαθίσταται ως ξεχωριστή εφαρμογή δίπλα στην παλιά «whisperLM» και δεν παίρνει τα δεδομένα της.
+Όταν δεν χρειάζεσαι πια την παλιά, απεγκατάστησέ την.
 
-3. On first launch, the app's setup wizard will prompt you to locate the file.
+## Τα δύο μοντέλα
 
-## Optional: LLM Model (for Chat feature)
+Η εφαρμογή χρειάζεται μία ακοή (μοντέλο ομιλίας) και έναν νου (γλωσσικό μοντέλο). Τα κατεβάζεις μία
+φορά με τον browser και τα διαλέγεις από το **Ἐγώ → Ἐργαστήριον**. Οι ίδιοι σύνδεσμοι υπάρχουν και εκεί.
 
-The chat screen lets you ask questions about your stored conversations.
-This requires one of:
+| Μοντέλο | Μέγεθος | Για ποιον |
+|---|---|---|
+| [Whisper Large v3 Turbo](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) | 574 MB | Τα καλύτερα ελληνικά, για δυνατά κινητά |
+| [Whisper Small](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin) | 190 MB | Πιο γρήγορο, με μερικά λάθη περισσότερα |
+| [Gemma 3 · 1B](https://huggingface.co/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf) | 720 MB | Ο πιο γρήγορος νους που ξέρει καλά ελληνικά. Ξεκίνα από αυτόν |
+| [Gemma 4 · E2B](https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf) | 2,6 GB | Πιο έξυπνος, γράφει πιο αργά. Θέλει 8 GB μνήμη ή περισσότερη |
 
-### Option A — Gemma via MediaPipe (`.task` format)
-- Download `gemma-2b-it-gpu-int4.task` (~1.6 GB)
-- Source: Google AI Edge (requires sign-in on Google AI Studio)
+Δουλεύει και κάθε άλλο μοντέλο ομιλίας του whisper.cpp (`.bin`) ή γλωσσικό μοντέλο `.gguf`. Τα μικρά
+παλιά μοντέλα, όπως το TinyLlama, δεν ξέρουν ελληνικά. Τα μοντέλα που ξεχωρίζουν τις φωνές είναι ήδη
+μέσα στην εφαρμογή.
 
-### Option B — Any GGUF model (llama.cpp format)
-- Download any GGUF Q4_K_M quantized model (~2-4 GB)
-- Recommended: `Phi-3-mini-4k-instruct.Q4_K_M.gguf` (~2.2 GB)
-- Source: HuggingFace (search for GGUF models)
+## Οι χώροι της
 
-Copy to device storage and select during setup (or via Settings > Add LLM Model).
+- **Μαντεῖον**: ρωτάς τη μνήμη σου. Η απάντηση δείχνει από ποιες συνομιλίες βγήκε, και αν κάτι δεν
+  έχει ειπωθεί, το λέει.
+- **Διάλογοι**: οι συνομιλίες, με αναζήτηση σε κάθε λέξη, αναπαραγωγή και ονόματα στις φωνές.
+- **Ἀκοή**: ηχογράφηση, και με σβηστή οθόνη. Ηχητικά αρχεία μπαίνουν από εδώ ή με «Κοινοποίηση» από
+  άλλη εφαρμογή.
+- **Πρόσωπα**: όσοι μιλούν στις συνομιλίες σου. Μια φωνή που ονόμασες αναγνωρίζεται και την επόμενη φορά.
+- **Ἐγώ**: εσύ, το φόντο, η δόνηση και το **Ἐργαστήριον** με τα μοντέλα, τη γλώσσα και την ταχύτητα.
 
-## Optional: Speaker Diarization Model
+Στο Ἐργαστήριον υπάρχει και η δοκιμή της κάρτας γραφικών: συγκρίνει τον επεξεργαστή με την GPU στο
+δικό σου κινητό και χρησιμοποιεί την GPU μόνο αν βγει πιο γρήγορη και απαντά σωστά.
 
-For multi-speaker identification, place `diarization.onnx` in your models folder.
-A compatible model is WeSpeaker ResNet34 exported to ONNX.
+## Για όποιον τη χτίζει
 
-## Building from Source
+Χρειάζονται JDK 21 και Android SDK με `platforms;android-36`, `build-tools;36.0.0`,
+`ndk;28.2.13676358` και `cmake;3.31.6`.
 
-### Prerequisites
-- Android Studio Hedgehog or later
-- NDK r25c or later (install via SDK Manager)
-- CMake 3.22+
-
-### Add whisper.cpp as submodule
 ```bash
-cd app/src/main/cpp
-git submodule add https://github.com/ggerganov/whisper.cpp
+scripts/fetch-deps.sh                     # llama.cpp, whisper.cpp και τα μικρά μοντέλα, σε σταθερές εκδόσεις
+./gradlew :app:assembleRelease            # app/build/outputs/apk/release/app-release.apk
+./gradlew :app:assembleRelease -Pabi=x86_64   # για εξομοιωτή σε υπολογιστή
+./gradlew :app:testDebugUnitTest -x externalNativeBuildDebug
 ```
 
-### Build
-```bash
-./gradlew assembleDebug
-```
+Με τη μεταβλητή `MNEME_SHOTS=φάκελος` τα τεστ αφήνουν και εικόνες από όλες τις οθόνες.
 
-The NDK will compile whisper.cpp JNI bridge automatically via CMakeLists.txt.
-If whisper.cpp source is absent, the build still succeeds with stub implementations
-(STT will return empty results until the source is added).
+Το κλειδί `signing/mneme-sideload.keystore` είναι δημόσιο, για να εγκαθίσταται κάθε build πάνω στο
+προηγούμενο. Εγκατέστησε μόνο APK από αυτό το αποθετήριο. Για το Play Store χρειάζεται άλλο, ιδιωτικό κλειδί.
+
+| Φάκελος | Τι έχει |
+|---|---|
+| `app/src/main/cpp` | Η μηχανή: llama.cpp και whisper.cpp πάνω σε ένα κοινό ggml |
+| `app/src/main/java/…/ml` | Γλωσσικό μοντέλο, ομιλία, φωνές, δοκιμή GPU |
+| `…/memory` | Πώς βρίσκονται οι σχετικές στιγμές για κάθε ερώτηση |
+| `…/processing` | Ηχογράφηση, εισαγωγή αρχείων και η σειρά επεξεργασίας |
+| `…/ui`, `…/ui/brain` | Οι οθόνες, και ο ζωντανός εγκέφαλος στο φόντο (OpenGL ES 3) |

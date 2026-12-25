@@ -1,112 +1,97 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(whisperlm_native)
+project(mneme LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# whisper.cpp source
-# Expected at: src/main/cpp/whisper.cpp/
-# Users must place the whisper.cpp source tree here (git clone whisper.cpp into that dir)
-# ─────────────────────────────────────────────────────────────────────────────
-set(WHISPER_CPP_DIR ${CMAKE_SOURCE_DIR}/whisper.cpp)
+# Sources are fetched at pinned commits by scripts/fetch-deps.sh
+get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
+set(THIRD_PARTY "${REPO_ROOT}/third_party")
+foreach (dep llama.cpp whisper.cpp)
+    if (NOT EXISTS "${THIRD_PARTY}/${dep}/CMakeLists.txt")
+        message(FATAL_ERROR "third_party/${dep} is missing. Run scripts/fetch-deps.sh first.")
+    endif ()
+endforeach ()
 
-if(EXISTS ${WHISPER_CPP_DIR}/CMakeLists.txt)
-    # Disable unused components for Android build
-    set(WHISPER_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
-    set(WHISPER_BUILD_EXAMPLES  OFF CACHE BOOL "" FORCE)
-    set(WHISPER_BUILD_SERVER    OFF CACHE BOOL "" FORCE)
-    set(GGML_OPENMP             OFF CACHE BOOL "" FORCE)
-    set(GGML_METAL              OFF CACHE BOOL "" FORCE)
-    set(GGML_CUDA               OFF CACHE BOOL "" FORCE)
-    set(GGML_VULKAN             OFF CACHE BOOL "" FORCE)
-    set(BUILD_SHARED_LIBS       OFF CACHE BOOL "" FORCE)
+# --- one ggml for both engines ------------------------------------------------
+# llama.cpp and whisper.cpp each carry a copy of ggml and use whichever target
+# exists first. llama.cpp goes first, so its newer ggml and the options below
+# are the ones that count for both.
+set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
 
-    add_subdirectory(${WHISPER_CPP_DIR} whisper_build)
-    set(WHISPER_AVAILABLE TRUE)
+set(GGML_NATIVE       OFF CACHE BOOL "" FORCE)
+set(GGML_LLAMAFILE    OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP       OFF CACHE BOOL "" FORCE)  # ggml's own threads can be kept on the fast cores
+set(GGML_BUILD_TESTS  OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 
-    # whisper.h lives in include/ on newer versions, root on older ones
-    if(EXISTS ${WHISPER_CPP_DIR}/include/whisper.h)
-        set(WHISPER_INCLUDE_DIR ${WHISPER_CPP_DIR}/include)
-    else()
-        set(WHISPER_INCLUDE_DIR ${WHISPER_CPP_DIR})
-    endif()
-    message(STATUS "whisper.cpp found — building with STT support")
-else()
-    message(STATUS "whisper.cpp not found at ${WHISPER_CPP_DIR} - using stub")
-    set(WHISPER_AVAILABLE FALSE)
-endif()
+if (ANDROID)
+    # Backends are plugins: the app loads the one that fits the phone at run time.
+    set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+    if (ANDROID_ABI STREQUAL "arm64-v8a")
+        # One CPU library per ARM generation (dotprod, fp16, i8mm, SVE2, SME).
+        # Without this the engine would run on plain 2011 NEON instructions.
+        set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# llama.cpp source (for LLM fallback)
-# Expected at: src/main/cpp/llama.cpp/
-# ─────────────────────────────────────────────────────────────────────────────
-set(LLAMA_CPP_DIR ${CMAKE_SOURCE_DIR}/llama.cpp)
+        set(GGML_OPENCL ON CACHE BOOL "" FORCE)
+        set(GGML_OPENCL_EMBED_KERNELS ON CACHE BOOL "" FORCE)
+        set(GGML_OPENCL_USE_ADRENO_KERNELS ON CACHE BOOL "" FORCE)
+        set(GGML_OPENCL_USE_ADRENO_BIN_KERNELS OFF CACHE BOOL "" FORCE)
 
-if(EXISTS ${LLAMA_CPP_DIR}/CMakeLists.txt)
-    # Disable everything we don't need for an Android JNI library
-    set(LLAMA_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
-    set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(LLAMA_BUILD_SERVER   OFF CACHE BOOL "" FORCE)
-    set(LLAMA_BUILD_TOOLS    OFF CACHE BOOL "" FORCE)
-    set(GGML_OPENMP          OFF CACHE BOOL "" FORCE)
-    set(GGML_METAL           OFF CACHE BOOL "" FORCE)
-    set(GGML_CUDA            OFF CACHE BOOL "" FORCE)
-    set(GGML_VULKAN          ON  CACHE BOOL "" FORCE)  # GPU acceleration via Vulkan
-    set(BUILD_SHARED_LIBS    OFF CACHE BOOL "" FORCE)
+        add_library(opencl_link_stub SHARED opencl_link_stub.c)
+        set_target_properties(opencl_link_stub PROPERTIES
+            OUTPUT_NAME OpenCL
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/link-only")
+        set(OpenCL_INCLUDE_DIR "${THIRD_PARTY}/OpenCL-Headers" CACHE PATH "" FORCE)
+        set(OpenCL_LIBRARY opencl_link_stub CACHE STRING "" FORCE)
+    else ()
+        # x86_64 is only for the emulator: the baseline of the Android ABI.
+        set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "" FORCE)
+        set(GGML_SSE42 ON CACHE BOOL "" FORCE)
+        foreach (feature AVX AVX2 AVX_VNNI BMI2 FMA F16C AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16)
+            set(GGML_${feature} OFF CACHE BOOL "" FORCE)
+        endforeach ()
+    endif ()
+endif ()
 
-    add_subdirectory(${LLAMA_CPP_DIR} llama_build)
-    set(LLAMA_AVAILABLE TRUE)
+set(LLAMA_BUILD_COMMON   ON  CACHE BOOL "" FORCE)  # chat templates (Jinja)
+set(LLAMA_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TOOLS    OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_SERVER   OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_APP      OFF CACHE BOOL "" FORCE)
+set(LLAMA_OPENSSL        OFF CACHE BOOL "" FORCE)
+add_subdirectory("${THIRD_PARTY}/llama.cpp" llama.cpp)
 
-    # llama.h lives in include/ on some versions, root on others
-    if(EXISTS ${LLAMA_CPP_DIR}/include/llama.h)
-        set(LLAMA_INCLUDE_DIR ${LLAMA_CPP_DIR}/include)
-    else()
-        set(LLAMA_INCLUDE_DIR ${LLAMA_CPP_DIR})
-    endif()
-    message(STATUS "llama.cpp found — building with GGUF LLM support")
-else()
-    message(STATUS "llama.cpp not found at ${LLAMA_CPP_DIR} - using stub")
-    set(LLAMA_AVAILABLE FALSE)
-endif()
+set(WHISPER_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_SERVER   OFF CACHE BOOL "" FORCE)
+add_subdirectory("${THIRD_PARTY}/whisper.cpp" whisper.cpp EXCLUDE_FROM_ALL)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# JNI Bridge library
-# ─────────────────────────────────────────────────────────────────────────────
-add_library(whisperlm_jni SHARED
-    whisper_jni.cpp
-    llm_jni.cpp
-    audio_utils.cpp
-)
+# --- our engine ---------------------------------------------------------------
+set(MNEME_CORE
+    core/backends.cpp
+    core/llm.cpp
+    core/log.cpp
+    core/stt.cpp
+    core/text.cpp)
 
-target_include_directories(whisperlm_jni PRIVATE
-    ${CMAKE_SOURCE_DIR}
-)
-
-if(WHISPER_AVAILABLE)
-    target_include_directories(whisperlm_jni PRIVATE ${WHISPER_INCLUDE_DIR})
-    target_link_libraries(whisperlm_jni whisper)
-    target_compile_definitions(whisperlm_jni PRIVATE WHISPER_AVAILABLE=1)
-endif()
-
-if(LLAMA_AVAILABLE)
-    target_include_directories(whisperlm_jni PRIVATE ${LLAMA_INCLUDE_DIR})
-    target_link_libraries(whisperlm_jni llama)
-    target_compile_definitions(whisperlm_jni PRIVATE LLAMA_AVAILABLE=1)
-    if(GGML_VULKAN)
-        # Expose to JNI so we can show the user which backend is active
-        target_compile_definitions(whisperlm_jni PRIVATE WHISPERLM_GPU_VULKAN=1)
-        message(STATUS "whisperlm_jni: Vulkan GPU backend enabled")
-    endif()
-endif()
-
-# Android system libraries
-find_library(log-lib log)
-find_library(android-lib android)
-
-target_link_libraries(whisperlm_jni
-    ${log-lib}
-    ${android-lib}
-)
-
-target_compile_options(whisperlm_jni PRIVATE -O3 -ffast-math)
+if (ANDROID)
+    add_library(mneme SHARED ${MNEME_CORE} jni/llm_jni.cpp jni/stt_jni.cpp)
+    target_link_libraries(mneme PRIVATE llama-common llama whisper ggml log android)
+    # Only the JNI entry points are visible from outside.
+    set_target_properties(mneme PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    if (TARGET ggml-opencl)
+        add_dependencies(mneme ggml-opencl)
+    endif ()
+else ()
+    # The same engine on a desktop computer, for tests with real models.
+    add_library(mneme_core STATIC ${MNEME_CORE})
+    target_include_directories(mneme_core PUBLIC core)
+    target_link_libraries(mneme_core PUBLIC llama-common llama whisper ggml ${CMAKE_DL_LIBS})
+    add_executable(mneme_cli tests/mneme_cli.cpp)
+    target_link_libraries(mneme_cli PRIVATE mneme_core)
+    add_executable(text_test tests/text_test.cpp core/text.cpp)
+    target_include_directories(text_test PRIVATE core)
+endif ()

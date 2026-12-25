@@ -1,0 +1,101 @@
+package com.whisperlm.app.core.settings
+
+import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Locale
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.store by preferencesDataStore(
+    name = "settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
+
+/** How much life there is behind the screens. */
+enum class BrainQuality { Full, Calm, Off }
+
+enum class GpuMode {
+    /** Use the graphics processor when a test on this phone showed that it is faster and correct. */
+    Auto,
+    Never,
+}
+
+data class Settings(
+    val onboarded: Boolean = false,
+    /** Spoken language: "" = recognise it, otherwise "el", "en", ... */
+    val language: String = "",
+    val whisperModel: String? = null,
+    val chatModel: String? = null,
+    val brain: BrainQuality = BrainQuality.Full,
+    val haptics: Boolean = true,
+    val gpu: GpuMode = GpuMode.Auto,
+)
+
+@Singleton
+class AppSettings @Inject constructor(@ApplicationContext private val context: Context) {
+
+    val settings: Flow<Settings> = context.store.data.map(::read).distinctUntilChanged()
+
+    suspend fun current(): Settings = settings.first()
+
+    suspend fun setOnboarded(value: Boolean) = write { it[ONBOARDED] = value }
+    suspend fun setLanguage(value: String) = write { it[LANGUAGE] = value }
+    suspend fun setBrain(value: BrainQuality) = write { it[BRAIN] = value.name }
+    suspend fun setHaptics(value: Boolean) = write { it[HAPTICS] = value }
+    suspend fun setGpu(value: GpuMode) = write { it[GPU] = value.name }
+    suspend fun setWhisperModel(name: String?) = write { if (name == null) it.remove(WHISPER) else it[WHISPER] = name }
+    suspend fun setChatModel(name: String?) = write { if (name == null) it.remove(CHAT) else it[CHAT] = name }
+
+    /** Results of the speed test, one line per model. */
+    suspend fun tuning(model: String): String? = context.store.data.first()[stringPreferencesKey("tuning:$model")]
+    fun observeTuning(model: String): Flow<String?> =
+        context.store.data.map { it[stringPreferencesKey("tuning:$model")] }.distinctUntilChanged()
+
+    suspend fun setTuning(model: String, value: String?) = write {
+        val key = stringPreferencesKey("tuning:$model")
+        if (value == null) it.remove(key) else it[key] = value
+    }
+
+    /** The model that was on the graphics processor when this was written last, or null. */
+    suspend fun gpuInUse(): String? = context.store.data.first()[GPU_IN_USE]
+    suspend fun setGpuInUse(model: String?) = write { if (model == null) it.remove(GPU_IN_USE) else it[GPU_IN_USE] = model }
+
+    private fun read(p: Preferences) = Settings(
+        onboarded = p[ONBOARDED] ?: false,
+        language = p[LANGUAGE] ?: defaultLanguage(),
+        whisperModel = p[WHISPER],
+        chatModel = p[CHAT],
+        brain = p[BRAIN]?.let { name -> BrainQuality.entries.find { it.name == name } } ?: BrainQuality.Full,
+        haptics = p[HAPTICS] ?: true,
+        gpu = p[GPU]?.let { name -> GpuMode.entries.find { it.name == name } } ?: GpuMode.Auto,
+    )
+
+    private suspend fun write(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        context.store.edit { block(it) }
+    }
+
+    /** Greek if the phone speaks Greek; otherwise let the model listen and decide. */
+    private fun defaultLanguage(): String = if (Locale.getDefault().language == "el") "el" else ""
+
+    private companion object {
+        val ONBOARDED = booleanPreferencesKey("onboarded")
+        val LANGUAGE = stringPreferencesKey("language")
+        val WHISPER = stringPreferencesKey("whisper_model")
+        val CHAT = stringPreferencesKey("chat_model")
+        val BRAIN = stringPreferencesKey("brain")
+        val HAPTICS = booleanPreferencesKey("haptics")
+        val GPU = stringPreferencesKey("gpu")
+        val GPU_IN_USE = stringPreferencesKey("gpu_in_use")
+    }
+}

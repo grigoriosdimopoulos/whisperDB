@@ -1,5 +1,6 @@
 *.iml
 .gradle
+.kotlin/
 /local.properties
 /.idea/caches
 /.idea/libraries
@@ -22,9 +23,6 @@ local.properties
 *.onnx
 !app/src/main/cpp/**/*.h
 
-# Gradle wrapper jars
-gradle/wrapper/gradle-wrapper.jar
-
 # Android generated
 **/R.java
 **/R.class
@@ -35,3 +33,7 @@ gradle/wrapper/gradle-wrapper.jar
 # NDK intermediates
 obj/
 .externalNativeBuild/
+
+# Fetched by scripts/fetch-deps.sh (pinned by commit / SHA-256)
+/third_party/
+/app/src/main/assets/models/

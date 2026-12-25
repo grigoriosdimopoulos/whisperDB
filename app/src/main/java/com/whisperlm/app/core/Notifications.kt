@@ -1,0 +1,119 @@
+package com.whisperlm.app.core
+
+import android.Manifest
+import android.app.ActivityManager
+import android.app.Notification
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.text.format.DateUtils
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.whisperlm.app.MainActivity
+import com.whisperlm.app.R
+import com.whisperlm.app.processing.Progress
+import com.whisperlm.app.processing.RecordingService
+import com.whisperlm.app.processing.Stage
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class Notifications @Inject constructor(@ApplicationContext private val context: Context) {
+    private val manager = NotificationManagerCompat.from(context)
+
+    init {
+        manager.createNotificationChannelsCompat(
+            listOf(
+                NotificationChannelCompat.Builder(RECORDING_CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
+                    .setName("Ηχογράφηση").setShowBadge(false).build(),
+                NotificationChannelCompat.Builder(PROCESSING_CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
+                    .setName("Επεξεργασία συνομιλιών").setShowBadge(false).build(),
+                NotificationChannelCompat.Builder(READY_CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                    .setName("Έτοιμες συνομιλίες").build(),
+            ),
+        )
+    }
+
+    fun recording(elapsedMs: Long, paused: Boolean): Notification =
+        NotificationCompat.Builder(context, RECORDING_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(ACCENT)
+            .setContentTitle(if (paused) "Η ακοή περιμένει" else "Η Μνήμη ακούει")
+            .setContentText(DateUtils.formatElapsedTime(elapsedMs / 1000))
+            .setContentIntent(openApp("hearing", 0))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(0, "Τέλος", service(RecordingService.ACTION_STOP))
+            .build()
+
+    fun processing(progress: Progress?): Notification =
+        NotificationCompat.Builder(context, PROCESSING_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(ACCENT)
+            .setContentTitle(
+                when (progress?.stage) {
+                    Stage.Voices -> "Ξεχωρίζω τις φωνές"
+                    Stage.Words -> "Γράφω όσα ειπώθηκαν"
+                    else -> "Σχηματίζεται ανάμνηση"
+                },
+            )
+            .setProgress(100, ((progress?.fraction ?: 0f) * 100).toInt(), progress == null || progress.fraction <= 0f)
+            .setContentIntent(openApp("dialogues", 1))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .build()
+
+    /** Says that a conversation can be read now, unless the app is on the screen and says it itself. */
+    fun understood(id: Long, title: String) {
+        val own = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+        if (own.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return
+        update(
+            READY + (id % 1_000).toInt(),
+            NotificationCompat.Builder(context, READY_CHANNEL)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setColor(ACCENT)
+                .setContentTitle("Η ανάμνηση σχηματίστηκε")
+                .setContentText(title)
+                .setContentIntent(openApp("dialogue/$id", READY + (id % 1_000).toInt()))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    fun update(id: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        manager.notify(id, notification)
+    }
+
+    private fun openApp(place: String, code: Int): PendingIntent = PendingIntent.getActivity(
+        context, code,
+        Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_PLACE, place).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun service(action: String): PendingIntent = PendingIntent.getService(
+        context, 1, Intent(context, RecordingService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    companion object {
+        const val RECORDING = 1
+        const val PROCESSING = 2
+        private const val READY = 1_000
+        private const val RECORDING_CHANNEL = "recording"
+        private const val PROCESSING_CHANNEL = "processing"
+        private const val READY_CHANNEL = "ready"
+        private const val ACCENT = 0xFFF4C667.toInt()
+    }
+}

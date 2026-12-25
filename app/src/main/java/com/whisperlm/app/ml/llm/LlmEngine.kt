@@ -1,217 +1,368 @@
 package com.whisperlm.app.ml.llm
 
-import android.content.Context
-import android.util.Log
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
-import com.whisperlm.app.core.util.FileUtils
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.withContext
+import com.whisperlm.app.core.settings.AppSettings
+import com.whisperlm.app.core.settings.GpuMode
+import com.whisperlm.app.ml.NativeRuntime
+import com.whisperlm.app.ml.gpu.GpuProbe
+import com.whisperlm.app.ml.models.ModelKind
+import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.processing.KeepAlive
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-enum class LlmBackend { NONE, MEDIAPIPE, LLAMA_CPP }
+data class LlmMessage(val role: String, val content: String) {
+    companion object {
+        const val SYSTEM = "system"
+        const val USER = "user"
+        const val ASSISTANT = "assistant"
+    }
+}
+
+data class LoadedModel(
+    val file: File,
+    val name: String,
+    val description: String,
+    val contextSize: Int,
+    val onGpu: Boolean,
+    val device: String,
+    val threads: Int,
+    val tuning: Tuning?,
+    /** Into how many pieces a Greek letter falls apart. A model that learned Greek needs about half a piece. */
+    val piecesPerGreekLetter: Float = 0.5f,
+) {
+    /** Without Greek words in its vocabulary a model reads and writes them letter by letter: slowly, and mostly wrong. */
+    val knowsGreek: Boolean get() = piecesPerGreekLetter < 0.8f
+}
+
+sealed interface LlmState {
+    /** No chat model has been chosen yet. */
+    data object Missing : LlmState
+    data object Asleep : LlmState
+    data class Waking(val progress: Float) : LlmState
+    /** Finding out how this phone runs the model fastest. */
+    data object Tuning : LlmState
+    data class Ready(val model: LoadedModel) : LlmState
+    data class Failed(val reason: String) : LlmState
+}
+
+sealed interface LlmEvent {
+    data class Reading(val done: Int, val total: Int) : LlmEvent
+    data class Text(val text: String) : LlmEvent
+    data class Finished(val stats: LlmStats) : LlmEvent
+}
+
+data class LlmStats(
+    val reason: Int,
+    val promptTokens: Int,
+    val reusedTokens: Int,
+    val outputTokens: Int,
+    val promptMs: Long,
+    val outputMs: Long,
+) {
+    val tokensPerSecond: Float get() = if (outputMs > 0) outputTokens * 1000f / outputMs else 0f
+
+    companion object {
+        const val DONE = 0
+        const val LENGTH = 1
+        const val CANCELLED = 2
+        const val TOO_LONG = 3
+        const val ERROR = 4
+    }
+}
 
 /**
- * On-device LLM engine with auto-detect strategy:
- * 1. If a .task file exists → use MediaPipe Gemma
- * 2. If a .gguf file exists → use llama.cpp JNI
- * 3. Neither → show "no model" state
+ * The chat model. Everything that touches it runs on one thread of its own, in
+ * order: loading, answering, unloading. Nothing can pull the model away while it
+ * is speaking.
  */
+@Singleton
 class LlmEngine @Inject constructor(
-    private val context: Context
+    private val runtime: NativeRuntime,
+    private val store: ModelStore,
+    private val settings: AppSettings,
+    private val gpu: GpuProbe,
+    private val keepAlive: KeepAlive,
 ) {
-    companion object {
-        private const val TAG = "LlmEngine"
-        private const val LLAMA_CONTEXT_SIZE = 2048
+    private val dispatcher = Executors.newSingleThreadExecutor { Thread(it, "mneme-llm") }.asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
-        // Cap the system context fed into the prompt so it fits within the model's
-        // context window. TinyLlama / small models have 2048 tokens total;
-        // 2000 chars ≈ 500 tokens, leaving room for history + response.
-        private const val MAX_CONTEXT_CHARS = 2000
+    private val _state = MutableStateFlow<LlmState>(LlmState.Asleep)
+    val state: StateFlow<LlmState> = _state
 
-        // Keep only the last N chat turns in the prompt to stay within context window.
-        // Each turn is ~80-160 tokens; 6 turns ≈ 500-900 tokens.
-        private const val MAX_HISTORY_TURNS = 6
+    /** True while an answer is being made; everything else that needs the processor should wait. */
+    private val _answering = MutableStateFlow(false)
+    val answering: StateFlow<Boolean> = _answering
 
-        init {
+    /** True while the graphics processor is being tried out. */
+    private val _testingGpu = MutableStateFlow(false)
+    val testingGpu: StateFlow<Boolean> = _testingGpu
+
+    @Volatile private var loaded: LoadedModel? = null
+    @Volatile private var currentStop = AtomicBoolean()
+    private var gpuTest: Job? = null
+
+    /** Loads the active model if it is not in memory already. */
+    suspend fun wakeUp(): Boolean = withContext(dispatcher) { ensureLoaded() }
+
+    fun wakeUpInBackground() {
+        scope.launch { ensureLoaded() }
+    }
+
+    fun sleep() {
+        stop()
+        scope.launch { unload() }
+    }
+
+    /** The active model was changed or removed. */
+    suspend fun reload(): Boolean = withContext(dispatcher) {
+        unload()
+        ensureLoaded()
+    }
+
+    /** Finds out, in a process of its own, whether the graphics processor is right and faster. */
+    fun testGpu() {
+        if (gpuTest?.isActive == true) return
+        gpuTest = scope.launch {
+            if (settings.current().gpu == GpuMode.Never || !ensureLoaded()) return@launch
+            val file = loaded!!.file
+            val before = (loaded!!.tuning ?: return@launch).copy(gpu = Tuning.GpuResult.Untested)
+            // One model in the memory is enough.
+            unload()
+            _testingGpu.value = true
             try {
-                System.loadLibrary("whisperlm_jni")
-            } catch (e: UnsatisfiedLinkError) {
-                Log.w(TAG, "Native library not loaded: ${e.message}")
+                // Stays like this if the driver takes the whole phone down.
+                settings.setTuning(file.name, before.copy(gpu = Tuning.GpuResult.Crashed).serialize())
+                val after = gpu.run(file, before)
+                settings.setTuning(file.name, after.serialize())
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) { settings.setTuning(file.name, before.serialize()) }
+                throw e
+            } finally {
+                _testingGpu.value = false
             }
+            ensureLoaded()
         }
     }
 
-    /** Callback interface invoked from C++ for each generated token piece. */
-    fun interface StreamCallback {
-        fun onToken(piece: String)
+    fun stop() {
+        currentStop.set(true)
+        if (loaded != null) LlamaNative.nativeCancel()
     }
 
-    var activeBackend: LlmBackend = LlmBackend.NONE
-        private set
+    /** Reads the fixed beginning of every conversation ahead of the first question. */
+    suspend fun warmUp(messages: List<LlmMessage>) = withContext(dispatcher) {
+        if (loaded != null) LlamaNative.nativeWarmUp(messages.roles(), messages.contents())
+    }
 
-    /** Human-readable inference backend, e.g. "GPU · Vulkan" or "CPU only". */
-    var inferenceBackend: String = "CPU only"
-        private set
+    suspend fun countTokens(text: String): Int = withContext(dispatcher) {
+        if (loaded == null) -1 else LlamaNative.nativeCountTokens(text.toByteArray())
+    }
 
-    private var mediaPipeInference: LlmInference? = null
+    suspend fun countTokens(messages: List<LlmMessage>): Int = withContext(dispatcher) {
+        if (loaded == null) -1 else LlamaNative.nativeCountChatTokens(messages.roles(), messages.contents())
+    }
 
-    /** Detect and load whichever LLM model is present. Returns the backend chosen. */
-    suspend fun loadModel(): LlmBackend = withContext(Dispatchers.IO) {
-        val modelFile = FileUtils.findLlmModel(context)
-
-        if (modelFile == null) {
-            Log.w(TAG, "No LLM model file found")
-            activeBackend = LlmBackend.NONE
-            return@withContext LlmBackend.NONE
-        }
-
-        when {
-            FileUtils.isMediaPipeModel(modelFile) -> {
-                try {
-                    val options = LlmInference.LlmInferenceOptions.builder()
-                        .setModelPath(modelFile.absolutePath)
-                        .setMaxTokens(1024)
-                        .setTopK(40)
-                        .setTemperature(0.7f)
-                        .setRandomSeed(42)
-                        .build()
-                    mediaPipeInference = LlmInference.createFromOptions(context, options)
-                    activeBackend = LlmBackend.MEDIAPIPE
-                    Log.i(TAG, "MediaPipe LLM loaded: ${modelFile.name}")
-                } catch (e: Exception) {
-                    Log.e(TAG, "MediaPipe load failed: ${e.message}")
-                    activeBackend = LlmBackend.NONE
+    fun generate(messages: List<LlmMessage>, maxTokens: Int, temperature: Float = 0.3f): Flow<LlmEvent> = callbackFlow {
+        // A flag of its own for every answer: stopping one must not touch the next.
+        val stopped = AtomicBoolean()
+        currentStop = stopped
+        val job = scope.launch {
+            _answering.value = true
+            try {
+                if (!ensureLoaded()) {
+                    close(IllegalStateException((_state.value as? LlmState.Failed)?.reason ?: "Δεν υπάρχει μοντέλο συνομιλίας."))
+                    return@launch
                 }
-            }
+                val thinking = ThinkFilter()
+                val result = LlamaNative.nativeGenerate(
+                    messages.roles(), messages.contents(), maxTokens, temperature, 40, 0.92f, 0.05f, 1.07f, 0,
+                    object : LlamaNative.GenerateListener {
+                        override fun onPrompt(done: Int, total: Int): Boolean {
+                            trySend(LlmEvent.Reading(done, total))
+                            return !stopped.get()
+                        }
 
-            FileUtils.isLlamaModel(modelFile) -> {
-                val loaded = nativeLoadModel(modelFile.absolutePath, LLAMA_CONTEXT_SIZE)
-                activeBackend = if (loaded) {
-                    inferenceBackend = nativeGetInferenceBackend()
-                    Log.i(TAG, "llama.cpp model loaded: ${modelFile.name} — $inferenceBackend")
-                    LlmBackend.LLAMA_CPP
-                } else {
-                    Log.e(TAG, "llama.cpp load failed")
-                    LlmBackend.NONE
+                        override fun onText(utf8: ByteArray): Boolean {
+                            val visible = thinking.push(String(utf8, Charsets.UTF_8))
+                            if (visible.isNotEmpty()) trySend(LlmEvent.Text(visible))
+                            return !stopped.get()
+                        }
+                    },
+                )
+                if (result == null) {
+                    close(IllegalStateException("Η απάντηση διακόπηκε από σφάλμα."))
+                    return@launch
                 }
-            }
-
-            else -> {
-                Log.w(TAG, "Unknown model format: ${modelFile.extension}")
-                activeBackend = LlmBackend.NONE
+                val rest = thinking.finish()
+                if (rest.isNotEmpty()) trySend(LlmEvent.Text(rest))
+                trySend(
+                    LlmEvent.Finished(
+                        LlmStats(
+                            result[0].toInt(), result[1].toInt(), result[2].toInt(), result[3].toInt(),
+                            result[4] / 1000, result[5] / 1000,
+                        ),
+                    ),
+                )
+                close()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                close(e)
+            } finally {
+                _answering.value = false
             }
         }
+        awaitClose {
+            if (job.isActive) {
+                stopped.set(true)
+                if (currentStop === stopped) stop()
+            }
+        }
+    }.buffer(Channel.UNLIMITED)
 
-        activeBackend
+    private suspend fun ensureLoaded(): Boolean {
+        // Somebody is waiting for the model: the test can be done another time.
+        gpuTest?.takeIf { it.isActive && it !== currentCoroutineContext()[Job] }?.cancelAndJoin()
+        val file = store.active(ModelKind.Chat)
+        if (file == null) {
+            unload()
+            _state.value = LlmState.Missing
+            return false
+        }
+        loaded?.let { if (it.file == file) return true }
+        unload()
+        if (!runtime.available) {
+            _state.value = LlmState.Failed("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
+            return false
+        }
+
+        distrustGpuAfterCrash()
+        val tuning = settings.tuning(file.name)?.let(Tuning::parse)?.takeIf { it.fileSize == file.length() }
+        val wantGpu = settings.current().gpu == GpuMode.Auto && tuning?.gpuWins == true && runtime.initGpu() != null
+        if (!load(file, tuning, wantGpu) && !(wantGpu && load(file, tuning, false))) return false
+
+        // While a recording is being written down, a measurement would only show how busy the phone is.
+        if ((tuning == null || tuning.threads == 0) && !keepAlive.busy.value) {
+            _state.value = LlmState.Tuning
+            val found = tuneThreads(file)
+            settings.setTuning(file.name, found.serialize())
+            loaded = loaded?.copy(tuning = found, threads = found.threads)
+        }
+        _state.value = LlmState.Ready(loaded!!)
+        return true
     }
 
-    fun isReady(): Boolean = activeBackend != LlmBackend.NONE
+    /** The test was passed, and still the app went down with a model on the graphics processor. */
+    private suspend fun distrustGpuAfterCrash() {
+        val name = settings.gpuInUse() ?: return
+        settings.setGpuInUse(null)
+        if (!runtime.crashedLastTime()) return
+        settings.tuning(name)?.let(Tuning::parse)?.let { settings.setTuning(name, it.copy(gpu = Tuning.GpuResult.Crashed).serialize()) }
+    }
+
+    private suspend fun load(file: File, tuning: Tuning?, gpu: Boolean): Boolean {
+        _state.value = LlmState.Waking(0f)
+        if (gpu) settings.setGpuInUse(file.name)
+        val error = LlamaNative.nativeLoad(
+            file.path.toByteArray(), CONTEXT_SIZE, tuning?.threads ?: 0, tuning?.threadsBatch ?: 0, gpu,
+            object : LlamaNative.LoadListener {
+                override fun onProgress(fraction: Float): Boolean {
+                    _state.value = LlmState.Waking(fraction)
+                    return true
+                }
+            },
+        )?.let { String(it) }
+        if (error != null) {
+            loaded = null
+            _state.value = LlmState.Failed(explain(error))
+            return false
+        }
+        val (name, description, device) = String(LlamaNative.nativeInfoText(), Charsets.UTF_8).split('\n')
+        val numbers = LlamaNative.nativeInfoNumbers()
+        loaded = LoadedModel(
+            file = file,
+            name = name.ifBlank { file.nameWithoutExtension },
+            description = description,
+            contextSize = numbers[2].toInt(),
+            onGpu = numbers[6] == 1L,
+            device = device,
+            threads = numbers[4].toInt(),
+            tuning = tuning,
+            piecesPerGreekLetter = LlamaNative.nativeCountTokens(GREEK.toByteArray()) / GREEK.count(Char::isLetter).toFloat(),
+        )
+        return true
+    }
 
     /**
-     * Generate a response. Returns a Flow of token strings for streaming display.
-     * @param history Previous conversation turns as (role, content) pairs.
-     *                Role must be "user" or "assistant".
+     * More threads are not always faster: writing an answer waits for memory, and
+     * every phone has a different mix of cores. A second of measuring beats any rule.
      */
-    fun generate(
-        systemContext: String,
-        history: List<Pair<String, String>> = emptyList(),
-        userQuery: String
-    ): Flow<String> {
-        val prompt = buildPrompt(systemContext, history, userQuery)
-
-        return when (activeBackend) {
-            LlmBackend.MEDIAPIPE -> generateMediaPipe(prompt)
-            LlmBackend.LLAMA_CPP -> generateLlama(prompt)
-            LlmBackend.NONE -> flowOf("[No LLM model loaded. Add a .task or .gguf file to the models folder.]")
-        }
-    }
-
-    private fun buildPrompt(
-        systemContext: String,
-        history: List<Pair<String, String>>,
-        userQuery: String
-    ): String {
-        // Instruction prefix that reduces hallucination and verbosity.
-        val instruction = "You are a helpful AI assistant. " +
-            "Answer concisely and directly. " +
-            "Only use facts from the provided context or conversation. " +
-            "If something is not mentioned, say you don't know.\n\n"
-
-        // Truncate dialogue context to leave room for history + response.
-        val ctx = instruction + if (systemContext.length > MAX_CONTEXT_CHARS) {
-            systemContext.takeLast(MAX_CONTEXT_CHARS)
-        } else {
-            systemContext
-        }
-
-        // Limit history turns to keep within context window
-        val trimmedHistory = history.takeLast(MAX_HISTORY_TURNS)
-
-        // Combine history + current user message into role/content arrays
-        val allRoles    = (trimmedHistory.map { it.first }  + "user").toTypedArray()
-        val allContents = (trimmedHistory.map { it.second } + userQuery).toTypedArray()
-
-        return if (activeBackend == LlmBackend.LLAMA_CPP) {
-            // Use the model's own embedded chat template — works for TinyLlama,
-            // Qwen, Llama-3, Mistral, Phi-3, etc. without manual format detection.
-            nativeFormatPromptMultiTurn(ctx, allRoles, allContents)
-        } else {
-            // ChatML fallback for MediaPipe backend
-            buildString {
-                append("<|im_start|>system\n$ctx<|im_end|>\n")
-                trimmedHistory.forEach { (role, content) ->
-                    append("<|im_start|>$role\n$content<|im_end|>\n")
-                }
-                append("<|im_start|>user\n$userQuery<|im_end|>\n<|im_start|>assistant\n")
+    private fun tuneThreads(file: File): Tuning {
+        val fast = runtime.cores.second
+        val candidates = listOf(fast - 2, fast - 1, fast).map { it.coerceIn(2, 8) }.distinct()
+        var bestThreads = candidates.first()
+        var bestSpeed = 0f
+        var bestBatch = candidates.last()
+        var bestBatchSpeed = 0f
+        for (n in candidates) {
+            LlamaNative.nativeSetThreads(n, n)
+            val speed = LlamaNative.nativeBench(64, 8)
+            // A little more speed is not worth one more hot core.
+            if (speed[1] > bestSpeed * 1.04f) {
+                bestSpeed = speed[1]
+                bestThreads = n
+            }
+            if (speed[0] > bestBatchSpeed * 1.04f) {
+                bestBatchSpeed = speed[0]
+                bestBatch = n
             }
         }
+        LlamaNative.nativeSetThreads(bestThreads, bestBatch)
+        return Tuning(file.length(), bestThreads, bestBatch, bestBatchSpeed, bestSpeed)
     }
 
-    private fun generateMediaPipe(prompt: String): Flow<String> = flow {
-        val inference = mediaPipeInference ?: run {
-            emit("[Model not available]")
-            return@flow
+    private suspend fun unload() {
+        loaded?.let {
+            LlamaNative.nativeUnload()
+            loaded = null
+            if (it.onGpu) withContext(NonCancellable) { settings.setGpuInUse(null) }
         }
-        try {
-            val response = withContext(Dispatchers.Default) {
-                inference.generateResponse(prompt)
-            }
-            emit(response)
-        } catch (e: Exception) {
-            Log.e(TAG, "MediaPipe generation error: ${e.message}")
-            emit("[Generation failed: ${e.message}]")
-        }
+        _state.value = LlmState.Asleep
     }
 
-    // Streams tokens in real-time via JNI callback → callbackFlow.
-    // Each token piece is emitted as soon as llama.cpp produces it,
-    // so the user sees the response building word-by-word.
-    private fun generateLlama(prompt: String): Flow<String> = callbackFlow {
-        nativeGenerateStreaming(prompt, 200) { piece ->
-            trySend(piece)
-        }
-        close()
-        awaitClose()
-    }.flowOn(Dispatchers.Default)
-
-    fun release() {
-        mediaPipeInference?.close()
-        mediaPipeInference = null
-        if (activeBackend == LlmBackend.LLAMA_CPP) nativeFreeModel()
-        activeBackend = LlmBackend.NONE
+    private fun explain(code: String): String = when (code) {
+        "not-a-chat-model" -> "Αυτό το αρχείο δεν είναι μοντέλο συνομιλίας."
+        "context-failed" -> "Δεν έφτασε η μνήμη του κινητού για αυτό το μοντέλο. Δοκίμασε ένα μικρότερο."
+        "model-unreadable" -> "Το αρχείο του μοντέλου δεν διαβάζεται. Ίσως δεν κατέβηκε ολόκληρο ή δεν χωράει στη μνήμη."
+        else -> "Το μοντέλο δεν άνοιξε ($code)."
     }
 
-    // JNI methods
-    private external fun nativeLoadModel(modelPath: String, nCtx: Int): Boolean
-    private external fun nativeGetInferenceBackend(): String
-    private external fun nativeFormatPromptMultiTurn(system: String, roles: Array<String>, contents: Array<String>): String
-    private external fun nativeGenerateStreaming(prompt: String, maxTokens: Int, callback: StreamCallback)
-    private external fun nativeGenerate(prompt: String, maxTokens: Int): String  // fallback
-    private external fun nativeFreeModel()
+    private fun List<LlmMessage>.roles() = Array(size) { this[it].role.toByteArray() }
+    private fun List<LlmMessage>.contents() = Array(size) { this[it].content.toByteArray() }
+
+    private companion object {
+        const val CONTEXT_SIZE = 4096
+        /** Everyday words, to see how well a model knows them. */
+        const val GREEK = "Η μνήμη κρατά όσα είπαμε χθες το βράδυ, και αύριο θα τα θυμηθούμε μαζί με τους φίλους μας."
+    }
 }
