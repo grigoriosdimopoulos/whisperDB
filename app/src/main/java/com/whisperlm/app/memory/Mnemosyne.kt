@@ -189,6 +189,8 @@ class Mnemosyne @Inject constructor(
                 return
             }
 
+            // The mind may still be reading its instructions; what was found can be shown already.
+            show { it.copy(phase = Thinking.Phase.Reading, fraction = null, sources = recalled.excerpts.map { found -> found.source() }) }
             val prompt = prompt()
             val charsPerToken = prompt.system.content.length.toFloat() / llm.countTokens(prompt.system.content).coerceAtLeast(1)
             // Reading should take a few seconds, not a minute: slower phones get to read less.
@@ -200,7 +202,7 @@ class Mnemosyne @Inject constructor(
                 val budget = (speed * READING_SECONDS).coerceIn(MIN_EXCERPT_TOKENS, MAX_EXCERPT_TOKENS) * charsPerToken
                 fit(prompt, recalled.excerpts, budget.toInt())
             }
-            sources = excerpts.map { Source(it.dialogueId, it.startMs, it.title, it.recordedAt) }
+            sources = excerpts.map { it.source() }
             show { it.copy(phase = Thinking.Phase.Reading, fraction = 0f, sources = sources) }
 
             val messages = listOf(prompt.system) +
@@ -244,7 +246,7 @@ class Mnemosyne @Inject constructor(
                 excerpt.lines.take(6).joinToString("\n") { "${it.speakerName}: ${it.text}" }
             }
         }
-        chat.addAnswer(text, best.map { Source(it.dialogueId, it.startMs, it.title, it.recordedAt) })
+        chat.addAnswer(text, best.map { it.source() })
     }
 
     /** Takes excerpts in order of relevance until the space is used up; the last one may be cut. */

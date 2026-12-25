@@ -139,6 +139,6 @@ class DialogueRepository @Inject constructor(private val database: MnemeDatabase
     }
 
     private companion object {
-        const val MIN_SPEECH_TO_LEARN_MS = 4_000L
+        const val MIN_SPEECH_TO_LEARN_MS = 2_500L
     }
 }

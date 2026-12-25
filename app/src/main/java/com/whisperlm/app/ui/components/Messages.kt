@@ -57,8 +57,7 @@ val LocalMessages = staticCompositionLocalOf { Messages() }
 @Composable
 fun MessageHost(messages: Messages, modifier: Modifier = Modifier) {
     val message = messages.current
-    var last by remember { mutableStateOf(message) }
-    if (message != null) last = message
+    val last = lastOf(message)
     LaunchedEffect(message) {
         if (message != null) {
             delay(2_200L + message.text.length * 28L)

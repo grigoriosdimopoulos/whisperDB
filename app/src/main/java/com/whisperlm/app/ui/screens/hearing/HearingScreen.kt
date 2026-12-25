@@ -90,6 +90,7 @@ import com.whisperlm.app.ui.components.SectionTitle
 import com.whisperlm.app.ui.components.SheetTitle
 import com.whisperlm.app.ui.components.VoiceTrace
 import com.whisperlm.app.ui.components.touchable
+import com.whisperlm.app.ui.components.lastOf
 import com.whisperlm.app.ui.fadingAtBars
 import com.whisperlm.app.ui.screenPadding
 import com.whisperlm.app.ui.theme.BodyFont
@@ -153,6 +154,7 @@ fun Context.mayHear(): Boolean = ContextCompat.checkSelfPermission(this, Manifes
 @Composable
 fun HearingContent(recording: RecordingState, importing: ImportState?, forming: List<Forming>, hasSpeechModel: Boolean?, actions: HearingActions) {
     val active = recording as? RecordingState.Active
+    val heard = lastOf(active)
     val brain = LocalBrain.current
     val haptics = LocalHaptics.current
     val level by rememberUpdatedState(active?.level ?: 0f)
@@ -200,10 +202,10 @@ fun HearingContent(recording: RecordingState, importing: ImportState?, forming: 
                 when (shown) {
                     1 -> {
                         Text(
-                            Format.time(active?.elapsedMs ?: 0), color = Ink.Text, fontFamily = BodyFont, fontWeight = FontWeight.Light, fontSize = 54.sp, lineHeight = 62.sp,
+                            Format.time(heard?.elapsedMs ?: 0), color = Ink.Text, fontFamily = BodyFont, fontWeight = FontWeight.Light, fontSize = 54.sp, lineHeight = 62.sp,
                             style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"),
                         )
-                        Text(if (active?.paused == true) "Σε παύση" else "Ακούω…", style = MaterialTheme.typography.bodyMedium, color = if (active?.paused == true) Ink.Faint else Ink.Coral)
+                        Text(if (heard?.paused == true) "Σε παύση" else "Ακούω…", style = MaterialTheme.typography.bodyMedium, color = if (heard?.paused == true) Ink.Faint else Ink.Coral)
                     }
                     2 -> Text("Κρατάω την ανάμνηση…", Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleLarge, color = Ink.PaleGold)
                     else -> {
@@ -236,14 +238,17 @@ fun HearingContent(recording: RecordingState, importing: ImportState?, forming: 
 
         Column(Modifier.widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val problem = (recording as? RecordingState.Failed)?.reason ?: importing?.error
+            val lastProblem = lastOf(problem)
             Appearing(problem != null) {
-                Notice(Glyphs.Warning, problem.orEmpty(), Ink.Coral) { GlyphButton(Glyphs.Close, "Κλείσιμο", actions.dismissError, tint = Ink.Faint) }
+                Notice(Glyphs.Warning, lastProblem.orEmpty(), Ink.Coral) { GlyphButton(Glyphs.Close, "Κλείσιμο", actions.dismissError, tint = Ink.Faint) }
             }
-            Appearing(importing != null && importing.error == null) {
+            val arriving = importing?.takeIf { it.error == null }
+            val arrived = lastOf(arriving)
+            Appearing(arriving != null) {
                 Glass(Modifier.fillMaxWidth(), accent = Ink.Teal) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Φέρνω το αρχείο στη μνήμη", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
-                        AxonProgress(importing?.fraction ?: 0f, color = Ink.Teal, thickness = 5.dp)
+                        AxonProgress(arrived?.fraction ?: 0f, color = Ink.Teal, thickness = 5.dp)
                     }
                 }
             }

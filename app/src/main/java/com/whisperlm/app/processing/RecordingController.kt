@@ -231,9 +231,8 @@ class RecordingService : Service() {
             ACTION_STOP -> controller.stop()
         }
         val now = controller.state.value as? RecordingState.Active
-        val shown = runCatching {
-            goToForeground(Notifications.RECORDING, notifications.recording(now?.elapsedMs ?: 0, now?.paused == true), type)
-        }.isSuccess
+        var paused = now?.paused == true
+        val shown = runCatching { goToForeground(Notifications.RECORDING, notifications.recording(now?.elapsedMs ?: 0, paused), type) }.isSuccess
         if (!shown) {
             stopSelf()
             return START_NOT_STICKY
@@ -242,7 +241,11 @@ class RecordingService : Service() {
         scope.launch {
             controller.state.distinctUntilChangedBy { if (it is RecordingState.Active) it.paused else it }.collect { state ->
                 when (state) {
-                    is RecordingState.Active -> notifications.update(Notifications.RECORDING, notifications.recording(state.elapsedMs, state.paused))
+                    // Only when it is news: the same notification twice in a row can make Android miss the second.
+                    is RecordingState.Active -> if (state.paused != paused) {
+                        paused = state.paused
+                        notifications.update(Notifications.RECORDING, notifications.recording(state.elapsedMs, paused))
+                    }
                     // Only the service itself knows when it is safe to stop it.
                     is RecordingState.Idle, is RecordingState.Failed -> stopSelf(startId)
                     is RecordingState.Saving -> Unit

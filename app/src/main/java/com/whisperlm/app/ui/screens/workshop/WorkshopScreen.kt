@@ -46,6 +46,7 @@ import com.whisperlm.app.ui.components.SectionTitle
 import com.whisperlm.app.ui.components.SettingSwitch
 import com.whisperlm.app.ui.components.SheetTitle
 import com.whisperlm.app.ui.components.ThinkingNet
+import com.whisperlm.app.ui.components.lastOf
 import com.whisperlm.app.ui.fadingAtBars
 import com.whisperlm.app.ui.screenPadding
 import com.whisperlm.app.ui.screens.oracle.Fact
@@ -149,9 +150,8 @@ fun EngineCard(state: WorkshopState) {
         engine is LlmState.Ready && !engine.model.knowsGreek -> Notice(POOR_GREEK, "Το λεξιλόγιό του δεν έχει ελληνικές λέξεις, γι' αυτό τις γράφει αργά και με λάθη. Το Gemma τις ξέρει.", false)
         else -> null
     }
+    val last = lastOf(notice)
     AnimatedVisibility(notice != null) {
-        var last by remember { mutableStateOf(notice) }
-        if (notice != null) last = notice
         val shown = last ?: return@AnimatedVisibility
         Glass(Modifier.fillMaxWidth(), accent = if (shown.working) Ink.Gold else Ink.Coral) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -1,12 +1,16 @@
 package com.whisperlm.app
 
+import com.whisperlm.app.core.audio.SAMPLE_RATE
 import com.whisperlm.app.core.audio.WavFile
+import com.whisperlm.app.core.audio.WavWriter
 import com.whisperlm.app.ml.speaker.Clustering
+import com.whisperlm.app.ml.speaker.Diarization
 import com.whisperlm.app.ml.speaker.Diarizer
 import com.whisperlm.app.ml.speaker.Fbank
 import com.whisperlm.app.ml.speaker.SpeakerModels
 import com.whisperlm.app.ml.speaker.Turn
 import com.whisperlm.app.ml.speaker.VoiceMatcher
+import com.whisperlm.app.ml.speaker.VoiceSense
 import com.whisperlm.app.ml.speaker.normalized
 import com.whisperlm.app.ml.whisper.TranscriptSegment
 import com.whisperlm.app.ml.whisper.Word
@@ -60,6 +64,62 @@ class SpeakerTest {
         assertEquals(listOf(0, 0), Clustering.assign(listOf(floatArrayOf(0.8f), floatArrayOf(0.9f))).toList())
         val three = Clustering.assign(listOf(floatArrayOf(0.9f, 0.1f), floatArrayOf(0.8f, 0.2f), floatArrayOf(0.1f, 0.7f)))
         assertEquals(listOf(0, 0, 1), three.toList())
+    }
+
+    /** Tells voices apart by their pitch, so that sounds can stand in for people. */
+    private class Pitch : VoiceSense {
+        override fun activity(window: FloatArray): ByteArray {
+            val seen = ArrayList<Int>()
+            return ByteArray(SpeakerModels.FRAMES) { f ->
+                val center = SpeakerModels.FRAME_CENTER + f * SpeakerModels.FRAME_SHIFT
+                val near = window.copyOfRange((center - 200).coerceAtLeast(0), (center + 200).coerceAtMost(window.size))
+                if (near.maxOf { abs(it) } < 0.05f) return@ByteArray 0
+                val pitch = (1 until near.size).count { near[it] >= 0 != near[it - 1] >= 0 } / 8
+                if (pitch !in seen) seen += pitch
+                (1 shl minOf(seen.indexOf(pitch), 2)).toByte()
+            }
+        }
+
+        override fun embed(frames: List<FloatArray>): FloatArray {
+            val loudest = (0 until Fbank.BANDS).maxBy { band -> frames.sumOf { it[band].toDouble() } }
+            return FloatArray(512) { if (it == loudest) 1f else 0f }
+        }
+    }
+
+    /** @param parts pitch in hertz (0 for silence) and seconds */
+    private fun whoSpeaks(vararg parts: Pair<Int, Double>): Diarization {
+        val file = File.createTempFile("voices", ".wav")
+        try {
+            WavWriter(file).use { writer ->
+                for ((hertz, seconds) in parts) {
+                    writer.write(ShortArray((seconds * SAMPLE_RATE).toInt()) { (9_000 * sin(2 * PI * hertz * it / SAMPLE_RATE)).toInt().toShort() })
+                }
+            }
+            return WavFile(file).use { runBlocking { Diarizer(Pitch()).diarize(it) } }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun twoPeopleAreFoundInRecordingsOfAnyLength() {
+        for (seconds in listOf(2.0, 3.0, 4.5, 5.5, 7.0, 10.0, 25.0, 60.0)) {
+            val found = whoSpeaks(300 to seconds, 0 to 0.5, 1_500 to seconds)
+            val length = (seconds * 1_000).toLong()
+            assertEquals("$seconds s each", listOf(0, 1), found.turns.map { it.speaker })
+            assertEquals(2, found.voices.size)
+            val (first, second) = found.turns
+            for ((time, expected) in listOf(first.startMs to 0L, first.endMs to length, second.startMs to length + 500, second.endMs to 2 * length + 500)) {
+                assertTrue("$seconds s each: ${found.turns}", abs(time - expected) < 120)
+            }
+        }
+    }
+
+    @Test fun onePersonStaysOnePerson() {
+        for (seconds in listOf(1.0, 6.0, 12.0, 40.0)) assertEquals(1, whoSpeaks(300 to seconds).voices.size)
+        // A short noise in between is nobody.
+        assertEquals(1, whoSpeaks(300 to 6.0, 0 to 0.3, 1_500 to 0.6, 0 to 0.3, 300 to 1.5).voices.size)
+        assertEquals(1, whoSpeaks(300 to 30.0, 0 to 0.3, 1_500 to 0.6, 0 to 0.3, 300 to 30.0).voices.size)
+        assertTrue(whoSpeaks(0 to 8.0).voices.isEmpty())
     }
 
     @Test fun recognisesPeopleOnlyWhenSure() {

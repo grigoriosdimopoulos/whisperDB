@@ -2,6 +2,7 @@ package com.whisperlm.app.memory
 
 import com.whisperlm.app.core.text.Phonetics
 import com.whisperlm.app.core.text.StopWords
+import com.whisperlm.app.domain.Source
 import java.time.LocalDate
 import kotlin.math.exp
 
@@ -11,6 +12,8 @@ data class Excerpt(val lines: List<MemoryLine>, val score: Double) {
     val title: String get() = lines.first().title
     val recordedAt: Long get() = lines.first().recordedAt
     val startMs: Long get() = lines.first().startMs
+
+    fun source() = Source(dialogueId, startMs, title, recordedAt)
 }
 
 data class Recalled(

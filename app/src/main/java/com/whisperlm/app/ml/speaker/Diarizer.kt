@@ -22,7 +22,7 @@ class Diarization(val turns: List<Turn>, val voices: List<VoicePrint>)
  * The constants were chosen by measuring against reference data (meetings recorded
  * with a distant microphone, debates, interviews).
  */
-class Diarizer(private val models: SpeakerModels) {
+class Diarizer(private val models: VoiceSense) {
     private val fbank = Fbank()
 
     private class LocalVoice(val window: Int, val slot: Int, val frames: Int, val vector: FloatArray) {
@@ -47,7 +47,7 @@ class Diarizer(private val models: SpeakerModels) {
         if (voices.isEmpty()) return Diarization(emptyList(), emptyList())
         coroutineContext.ensureActive()
 
-        val centers = findGroups(voices, hop)
+        val centers = findGroups(voices, windows, windows * SpeakerModels.WINDOW / maxOf(samples, SpeakerModels.WINDOW.toLong()).toFloat())
         for ((_, together) in voices.groupBy { it.window }) {
             val groups = Clustering.assign(together.map { voice -> FloatArray(centers.size) { dot(voice.vector, centers[it]) } })
             together.forEachIndexed { i, voice -> voice.group = groups[i] }
@@ -89,19 +89,24 @@ class Diarizer(private val models: SpeakerModels) {
         }
     }
 
-    /** Groups the reliable voice prints and returns the centre of each group that is big enough to be a person. */
-    private fun findGroups(voices: List<LocalVoice>, hop: Int): List<FloatArray> {
+    /**
+     * Groups the reliable voice prints and returns the centre of each group that is big enough to be a person.
+     *
+     * @param overlap how many windows see the same moment, on average
+     */
+    private fun findGroups(voices: List<LocalVoice>, windows: Int, overlap: Float): List<FloatArray> {
         var reliable = voices.filter { it.frames >= RELIABLE_FRAMES }
         if (reliable.size < 3) reliable = voices.sortedByDescending { it.frames }.take(3)
         if (reliable.size > MAX_GROUPED) reliable = reliable.sortedByDescending { it.frames }.take(MAX_GROUPED)
         val groups = Clustering.group(reliable.map { it.vector }, MIN_SIMILARITY)
 
         // Every moment is seen by several windows; count it once.
-        val overlap = SpeakerModels.WINDOW.toFloat() / hop
         val seconds = { list: List<LocalVoice> -> list.sumOf { it.frames } / 100f / overlap }
         val members = reliable.withIndex().groupBy({ groups[it.index] }, { it.value }).values
         val needed = (seconds(reliable) * 0.03f).coerceIn(1.5f, 4f)
-        val people = members.filter { it.size >= 2 && seconds(it) >= needed }.ifEmpty { listOf(members.maxBy(seconds)) }
+        // A voice that only one window has heard is a mistake, unless there were hardly any others.
+        val often = if (windows < ENOUGH_WINDOWS) 1 else 2
+        val people = members.filter { it.size >= often && seconds(it) >= needed }.ifEmpty { listOf(members.maxBy(seconds)) }
         return people.map(::center)
     }
 
@@ -194,6 +199,7 @@ class Diarizer(private val models: SpeakerModels) {
         const val RELIABLE_FRAMES = 100
 
         const val MIN_SIMILARITY = 0.42f
+        const val ENOUGH_WINDOWS = 6
         const val MAX_GROUPED = 3000
         const val MAX_HOLE_MS = 350L
         const val MIN_TURN_MS = 180L

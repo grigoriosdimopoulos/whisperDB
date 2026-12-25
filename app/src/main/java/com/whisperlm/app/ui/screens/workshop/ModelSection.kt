@@ -61,6 +61,7 @@ import com.whisperlm.app.ui.components.membrane
 import com.whisperlm.app.ui.components.rememberPulse
 import com.whisperlm.app.ui.components.signalEdge
 import com.whisperlm.app.ui.components.touchable
+import com.whisperlm.app.ui.components.lastOf
 import com.whisperlm.app.ui.theme.Ink
 
 class ModelActions(
@@ -196,9 +197,8 @@ private fun LivingDot(on: Boolean, color: Color) {
 /** A file on its way in, or why it did not come in. */
 @Composable
 fun ImportCard(state: ModelImport?, cancel: () -> Unit, dismiss: () -> Unit) {
+    val last = lastOf(state)
     AnimatedVisibility(state != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-        var last by remember { mutableStateOf(state) }
-        if (state != null) last = state
         val shown = last ?: return@AnimatedVisibility
         Glass(Modifier.fillMaxWidth(), accent = if (shown.error != null) Ink.Coral else Ink.Gold) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
