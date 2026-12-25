@@ -173,7 +173,13 @@ fun HearingContent(recording: RecordingState, importing: ImportState?, forming: 
         Modifier.fillMaxSize().fadingAtBars(withBar = true).verticalScroll(rememberScrollState()).padding(edges),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SectionTitle("ΑΚΟΗ", if (cutOff) "Δεν φτάνει ήχος" else if (active != null) "Ακούω και κρατάω" else "Κράτησε μια συνομιλία για πάντα", Modifier.padding(start = 0.dp))
+        val doing = when {
+            active == null -> "Κράτησε μια συνομιλία για πάντα"
+            active.paused -> "Περιμένω να συνεχίσεις"
+            active.cutOff -> "Δεν φτάνει ήχος"
+            else -> "Ακούω και κρατάω"
+        }
+        SectionTitle("ΑΚΟΗ", doing)
         Spacer(Modifier.height(4.dp))
         Spacer(Modifier.weight(1f))
 

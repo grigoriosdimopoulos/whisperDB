@@ -132,6 +132,8 @@ class ScreensTest {
 
     @Test fun hearingActive() = shot("hearing-active", Tab.Hearing) { HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), true, HearingActions()) }
 
+    @Test fun hearingPaused() = shot("hearing-paused", Tab.Hearing) { HearingContent(RecordingState.Active(754_000, 0f, paused = true), null, emptyList(), true, HearingActions()) }
+
     @Test fun hearingCutOff() = shot("hearing-cut-off", Tab.Hearing) {
         HearingContent(RecordingState.Active(754_000, 0f, paused = false, cutOff = true), null, emptyList(), true, HearingActions())
     }
