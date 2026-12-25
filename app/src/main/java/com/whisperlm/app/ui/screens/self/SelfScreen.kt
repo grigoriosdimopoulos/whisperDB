@@ -188,8 +188,12 @@ private fun Memories(statistics: Statistics) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(Modifier.fillMaxWidth()) {
                 Counter(statistics.dialogues.toLong(), if (statistics.dialogues == 1) "συνομιλία" else "συνομιλίες", Modifier.weight(1f))
-                val hours = statistics.heardMs >= 2 * 3_600_000L
-                Counter(statistics.heardMs / if (hours) 3_600_000L else 60_000L, if (hours) "ώρες" else "λεπτά", Modifier.weight(1f))
+                val seconds = statistics.heardMs / 1_000
+                when {
+                    seconds >= 2 * 3_600 -> Counter(seconds / 3_600, "ώρες", Modifier.weight(1f))
+                    seconds >= 60 -> Counter(seconds / 60, if (seconds < 120) "λεπτό" else "λεπτά", Modifier.weight(1f))
+                    else -> Counter(seconds, if (seconds == 1L) "δεύτερο" else "δεύτερα", Modifier.weight(1f))
+                }
                 Counter(statistics.words, if (statistics.words == 1L) "λέξη" else "λέξεις", Modifier.weight(1f))
                 Counter(statistics.people.toLong(), if (statistics.people == 1) "πρόσωπο" else "πρόσωπα", Modifier.weight(1f))
             }

@@ -47,7 +47,7 @@ class Diarizer(private val models: VoiceSense) {
         if (voices.isEmpty()) return Diarization(emptyList(), emptyList())
         coroutineContext.ensureActive()
 
-        val centers = findGroups(voices, windows, windows * SpeakerModels.WINDOW / maxOf(samples, SpeakerModels.WINDOW.toLong()).toFloat())
+        val centers = findGroups(voices, windows, windows.toFloat() * SpeakerModels.WINDOW / maxOf(samples, SpeakerModels.WINDOW.toLong()))
         for ((_, together) in voices.groupBy { it.window }) {
             val groups = Clustering.assign(together.map { voice -> FloatArray(centers.size) { dot(voice.vector, centers[it]) } })
             together.forEachIndexed { i, voice -> voice.group = groups[i] }

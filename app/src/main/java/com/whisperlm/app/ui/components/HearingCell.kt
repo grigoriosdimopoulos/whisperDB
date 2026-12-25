@@ -165,13 +165,15 @@ private class CellBody {
         outline.membrane(center, r, 0.038f + 0.10f * loud, turn, 0.4f)
         drawPath(outline, lerpColor(core, Ink.Void, 0.80f))
         val pale = lerpColor(core, Color.White, 0.45f)
+        // Two layers of three colours. For more than three Android draws with a shader that brings some software renderers down.
+        val inside = lerpColor(core, Color.White, 0.25f + 0.5f * flash)
         drawPath(
             outline,
-            Brush.radialGradient(
-                0f to lerpColor(core, Color.White, 0.25f + 0.5f * flash).copy(alpha = 0.85f), 0.38f to core.copy(alpha = 0.55f), 0.74f to core.copy(alpha = 0.26f),
-                0.93f to core.copy(alpha = 0.62f), 1f to pale.copy(alpha = 0.95f),
-                center = center, radius = r * 1.06f,
-            ),
+            Brush.radialGradient(0f to inside.copy(alpha = 0.85f), 0.51f to core.copy(alpha = 0.55f), 1f to core.copy(alpha = 0.26f), center = center, radius = r * 0.78f),
+        )
+        drawPath(
+            outline,
+            Brush.radialGradient(0f to core.copy(alpha = 0f), 0.74f to core.copy(alpha = 0f), 1f to lerpColor(core, Color.White, 0.15f).copy(alpha = 0.85f), center = center, radius = r * 1.06f),
         )
         drawPath(outline, pale, style = Stroke(1.4.dp.toPx()))
     }
