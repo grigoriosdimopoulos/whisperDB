@@ -19,10 +19,18 @@ import kotlinx.coroutines.flow.StateFlow
 class Recorder(private val file: File) {
     private val _level = MutableStateFlow(0f)
     private val _elapsedMs = MutableStateFlow(0L)
+    private val _cutOff = MutableStateFlow(false)
 
     /** Loudness right now, 0 (silence) to 1 (very loud). */
     val level: StateFlow<Float> = _level
     val elapsedMs: StateFlow<Long> = _elapsedMs
+
+    /**
+     * Android gives us nothing to hear: there is a phone call, another app has the
+     * microphone, or it is switched off for all apps. The recording goes on and hears
+     * again as soon as it may.
+     */
+    val cutOff: StateFlow<Boolean> = _cutOff
 
     @Volatile private var running = false
     @Volatile var paused = false
@@ -52,6 +60,7 @@ class Recorder(private val file: File) {
         running = true
         worker = thread(name = "recorder", priority = Thread.MAX_PRIORITY) {
             val buffer = ShortArray(SAMPLE_RATE / 25) // 40 ms
+            val stillness = Stillness()
             var smooth = 0f
             try {
                 record.startRecording()
@@ -62,10 +71,13 @@ class Recorder(private val file: File) {
                     if (paused) {
                         smooth *= 0.8f
                         _level.value = smooth
+                        stillness.end()
+                        _cutOff.value = false
                         continue
                     }
                     writer.write(buffer, n)
                     waveform.add(buffer, n)
+                    _cutOff.value = stillness.add(buffer, n)
                     val now = loudness(buffer, n)
                     smooth = if (now > smooth) now * 0.7f + smooth * 0.3f else now * 0.25f + smooth * 0.75f
                     _level.value = smooth
@@ -76,6 +88,7 @@ class Recorder(private val file: File) {
             } finally {
                 running = false
                 _level.value = 0f
+                _cutOff.value = false
                 runCatching { record.stop() }
                 record.release()
                 runCatching { writer.close() }
@@ -102,5 +115,20 @@ class Recorder(private val file: File) {
         val db = 20 * log10(sqrt(sum / count) + 1e-6)
         // A quiet room is about -55 dB, a voice close to the phone about -15 dB.
         return ((db + 55) / 42).toFloat().coerceIn(0f, 1f)
+    }
+}
+
+/** Tells a microphone that is cut off from a quiet room: in every room a real microphone delivers more than zeros. */
+internal class Stillness(private val enough: Int = 3 * SAMPLE_RATE) {
+    private var zeros = 0
+
+    /** True as soon as nothing but zeros has arrived for a while. */
+    fun add(pcm: ShortArray, count: Int = pcm.size): Boolean {
+        for (i in 0 until count) zeros = if (pcm[i].toInt() == 0) minOf(zeros + 1, enough) else 0
+        return zeros == enough
+    }
+
+    fun end() {
+        zeros = 0
     }
 }

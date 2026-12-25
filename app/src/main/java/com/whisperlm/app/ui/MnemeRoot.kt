@@ -75,8 +75,9 @@ fun MnemeRoot(model: RootModel) {
     }
     LaunchedEffect(model) {
         model.understood.collect {
-            brain.spark(9)
-            messages.show("Έτοιμη: ${it.title}", Glyphs.Dialogues)
+            val words = it.speakers.isNotEmpty()
+            if (words) brain.spark(9)
+            messages.show(if (words) "Έτοιμη: ${it.title}" else "Δεν άκουσα λόγια: ${it.title}", Glyphs.Dialogues)
         }
     }
     // Every step out of the initiation and into the app is an arrival.

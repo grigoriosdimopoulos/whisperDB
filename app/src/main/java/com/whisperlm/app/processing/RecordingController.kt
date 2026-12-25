@@ -38,7 +38,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -46,7 +45,9 @@ import kotlinx.coroutines.sync.withLock
 
 sealed interface RecordingState {
     data object Idle : RecordingState
-    data class Active(val elapsedMs: Long, val level: Float, val paused: Boolean) : RecordingState
+
+    /** @param cutOff nothing can be heard at the moment, see [Recorder.cutOff] */
+    data class Active(val elapsedMs: Long, val level: Float, val paused: Boolean, val cutOff: Boolean = false) : RecordingState
     data object Saving : RecordingState
     data class Failed(val reason: String) : RecordingState
 }
@@ -105,6 +106,7 @@ class RecordingController @Inject constructor(
         watcher = scope.launch {
             launch { fresh.level.collect { level -> update { it.copy(level = level) } } }
             launch { fresh.elapsedMs.collect { ms -> update { it.copy(elapsedMs = ms) } } }
+            launch { fresh.cutOff.collect { cutOff -> update { it.copy(cutOff = cutOff) } } }
             // The microphone can be taken away from us, for example by a phone call.
             while (fresh.isRunning) delay(300)
             if (recorder === fresh) stop()
@@ -114,7 +116,7 @@ class RecordingController @Inject constructor(
     fun togglePause() {
         val active = recorder ?: return
         active.paused = !active.paused
-        update { it.copy(paused = active.paused) }
+        update { it.copy(paused = active.paused, cutOff = false) }
     }
 
     /** Ends the recording and keeps it. */
@@ -230,21 +232,20 @@ class RecordingService : Service() {
             ACTION_PAUSE -> controller.togglePause()
             ACTION_STOP -> controller.stop()
         }
-        val now = controller.state.value as? RecordingState.Active
-        var paused = now?.paused == true
-        val shown = runCatching { goToForeground(Notifications.RECORDING, notifications.recording(now?.elapsedMs ?: 0, paused), type) }.isSuccess
+        var told = controller.state.value as? RecordingState.Active ?: RecordingState.Active(0, 0f, false)
+        val shown = runCatching { goToForeground(Notifications.RECORDING, notifications.recording(told), type) }.isSuccess
         if (!shown) {
             stopSelf()
             return START_NOT_STICKY
         }
         scope.coroutineContext.cancelChildren()
         scope.launch {
-            controller.state.distinctUntilChangedBy { if (it is RecordingState.Active) it.paused else it }.collect { state ->
+            controller.state.collect { state ->
                 when (state) {
                     // Only when it is news: the same notification twice in a row can make Android miss the second.
-                    is RecordingState.Active -> if (state.paused != paused) {
-                        paused = state.paused
-                        notifications.update(Notifications.RECORDING, notifications.recording(state.elapsedMs, paused))
+                    is RecordingState.Active -> if (state.paused != told.paused || state.cutOff != told.cutOff) {
+                        told = state
+                        notifications.update(Notifications.RECORDING, notifications.recording(state))
                     }
                     // Only the service itself knows when it is safe to stop it.
                     is RecordingState.Idle, is RecordingState.Failed -> stopSelf(startId)

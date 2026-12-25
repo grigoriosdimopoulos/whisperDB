@@ -6,7 +6,9 @@ import android.content.pm.ServiceInfo
 import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.whisperlm.app.core.Notifications
 import com.whisperlm.app.core.Wakefulness
+import com.whisperlm.app.processing.RecordingState
 import com.whisperlm.app.processing.goToForeground
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,6 +35,18 @@ class KeepAliveTest {
             assertEquals(kind, service.foregroundServiceType)
         }
     }
+
+    /** Whoever has the phone in the pocket only sees the notification. */
+    @Test fun theNotificationSaysWhatTheEarIsDoing() {
+        val notifications = Notifications(ApplicationProvider.getApplicationContext())
+        fun words(state: RecordingState.Active) = notifications.recording(state).extras.let {
+            "${it.getCharSequence(NotificationCompat.EXTRA_TITLE)} / ${it.getCharSequence(NotificationCompat.EXTRA_TEXT)}"
+        }
+        assertEquals("Η Μνήμη ακούει / Δεν χάνεται λέξη, και με κλειστή οθόνη", words(RecordingState.Active(65_000, 0.4f, paused = false)))
+        assertEquals("Δεν φτάνει ήχος στη Μνήμη / Γίνεται κλήση ή είναι κλειστό το μικρόφωνο;", words(RecordingState.Active(65_000, 0f, paused = false, cutOff = true)))
+        assertEquals("Η ακοή περιμένει / Σε παύση στο 01:05", words(RecordingState.Active(65_000, 0f, paused = true)))
+    }
+
     /** With the screen off, the phone would fall asleep in the middle of a transcription. */
     @Test fun theProcessorStaysAwakeUntilTheWorkIsDone() {
         val held = Wakefulness(ApplicationProvider.getApplicationContext()).hold("test")

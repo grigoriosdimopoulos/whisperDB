@@ -17,6 +17,7 @@ import com.whisperlm.app.MainActivity
 import com.whisperlm.app.R
 import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.RecordingService
+import com.whisperlm.app.processing.RecordingState
 import com.whisperlm.app.processing.Stage
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -39,23 +40,29 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
         )
     }
 
-    fun recording(elapsedMs: Long, paused: Boolean): Notification =
+    fun recording(now: RecordingState.Active): Notification =
         NotificationCompat.Builder(context, RECORDING_CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ACCENT)
-            .setContentTitle(if (paused) "Η ακοή περιμένει" else "Η Μνήμη ακούει")
-            .setContentText(if (paused) "Σε παύση στο ${DateUtils.formatElapsedTime(elapsedMs / 1000)}" else "Δεν χάνεται λέξη, και με κλειστή οθόνη")
+            .setContentTitle(if (now.paused) "Η ακοή περιμένει" else if (now.cutOff) "Δεν φτάνει ήχος στη Μνήμη" else "Η Μνήμη ακούει")
+            .setContentText(
+                when {
+                    now.paused -> "Σε παύση στο ${DateUtils.formatElapsedTime(now.elapsedMs / 1000)}"
+                    now.cutOff -> "Γίνεται κλήση ή είναι κλειστό το μικρόφωνο;"
+                    else -> "Δεν χάνεται λέξη, και με κλειστή οθόνη"
+                },
+            )
             // This clock runs by itself; nothing has to be sent every second.
-            .setUsesChronometer(!paused)
-            .setShowWhen(!paused)
-            .setWhen(System.currentTimeMillis() - elapsedMs)
+            .setUsesChronometer(!now.paused)
+            .setShowWhen(!now.paused)
+            .setWhen(System.currentTimeMillis() - now.elapsedMs)
             .setGroup(RECORDING_CHANNEL)
             .setContentIntent(openApp("hearing", 0))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(0, if (paused) "Συνέχεια" else "Παύση", service(RecordingService.ACTION_PAUSE))
+            .addAction(0, if (now.paused) "Συνέχεια" else "Παύση", service(RecordingService.ACTION_PAUSE))
             .addAction(0, "Τέλος", service(RecordingService.ACTION_STOP))
             .build()
 
@@ -80,8 +87,12 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .build()
 
-    /** Says that a conversation can be read now, unless the app is on the screen and says it itself. */
-    fun understood(id: Long, title: String) {
+    /**
+     * Says that a conversation can be read now, unless the app is on the screen and says it itself.
+     *
+     * @param words whether anything was said in it
+     */
+    fun understood(id: Long, title: String, words: Boolean) {
         val own = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
         if (own.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return
         update(
@@ -89,7 +100,7 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
             NotificationCompat.Builder(context, READY_CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setColor(ACCENT)
-                .setContentTitle("Η ανάμνηση σχηματίστηκε")
+                .setContentTitle(if (words) "Η ανάμνηση σχηματίστηκε" else "Δεν άκουσα λόγια")
                 .setContentText(title)
                 .setContentIntent(openApp("dialogue/$id", READY + (id % 1_000).toInt()))
                 .setAutoCancel(true)

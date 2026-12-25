@@ -48,6 +48,10 @@ class VoiceLearner @Inject constructor(
             _state.value = LearningState.Listening(0f, 0f)
             withContext(Dispatchers.IO) { recorder.start() }
             while (recorder.isRunning && !enough && recorder.elapsedMs.value < LENGTH_MS) {
+                if (recorder.cutOff.value) {
+                    _state.value = LearningState.Failed("Δεν φτάνει ήχος από το μικρόφωνο. Μήπως γίνεται κλήση ή το έχεις κλειστό;")
+                    return
+                }
                 _state.value = LearningState.Listening(recorder.elapsedMs.value / LENGTH_MS.toFloat(), recorder.level.value)
                 delay(40)
             }

@@ -132,6 +132,10 @@ class ScreensTest {
 
     @Test fun hearingActive() = shot("hearing-active", Tab.Hearing) { HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), true, HearingActions()) }
 
+    @Test fun hearingCutOff() = shot("hearing-cut-off", Tab.Hearing) {
+        HearingContent(RecordingState.Active(754_000, 0f, paused = false, cutOff = true), null, emptyList(), true, HearingActions())
+    }
+
     @Test fun dialogues() = shot("dialogues", Tab.Dialogues) {
         DialoguesContent(Sample.dialogues.map { Found(it) }, Sample.dialogues, "", mapOf(12L to Progress(Stage.Words, 0.45f)), emptySet(), null, DialoguesActions())
     }

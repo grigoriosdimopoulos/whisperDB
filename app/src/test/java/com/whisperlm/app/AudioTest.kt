@@ -2,6 +2,7 @@ package com.whisperlm.app
 
 import com.whisperlm.app.core.audio.Resampler
 import com.whisperlm.app.core.audio.SAMPLE_RATE
+import com.whisperlm.app.core.audio.Stillness
 import com.whisperlm.app.core.audio.WavFile
 import com.whisperlm.app.core.audio.WavWriter
 import com.whisperlm.app.core.audio.WaveformBuilder
@@ -17,6 +18,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -55,6 +57,28 @@ class AudioTest {
             assertEquals(0f, edge[10], 0f)
             assertEquals(0f, wav.read(-5, 5).sum(), 0f)
         }
+    }
+
+    /** During a phone call Android gives every other app zeros instead of sound. */
+    @Test fun aMicrophoneThatIsCutOffIsNotAQuietRoom() {
+        val slice = SAMPLE_RATE / 25
+        val nothing = ShortArray(slice)
+        // Even at night a microphone hears itself.
+        val night = ShortArray(slice) { if (it % 50 == 0) 1 else 0 }
+        val stillness = Stillness()
+        repeat(500) { assertFalse(stillness.add(night)) }
+
+        val reactions = List(100) { stillness.add(nothing) }
+        assertEquals("noticed after three seconds", 3 * 25, reactions.indexOf(true) + 1)
+        assertTrue(reactions.takeLast(25).all { it })
+        assertFalse("hears again at once", stillness.add(night))
+
+        repeat(70) { stillness.add(nothing) }
+        stillness.end()
+        repeat(70) { assertFalse(stillness.add(nothing)) }
+        // Only what has arrived counts, not the whole buffer.
+        assertFalse(Stillness(enough = 10).add(nothing, 9))
+        assertTrue(Stillness(enough = 10).add(nothing, 10))
     }
 
     @Test fun aRecordingThatWasCutOffCanStillBeRead() {

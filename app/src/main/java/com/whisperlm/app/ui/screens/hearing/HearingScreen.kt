@@ -155,15 +155,17 @@ fun Context.mayHear(): Boolean = ContextCompat.checkSelfPermission(this, Manifes
 fun HearingContent(recording: RecordingState, importing: ImportState?, forming: List<Forming>, hasSpeechModel: Boolean?, actions: HearingActions) {
     val active = recording as? RecordingState.Active
     val heard = lastOf(active)
+    val hearing = active != null && !active.paused && !active.cutOff
+    val cutOff = active != null && !active.paused && active.cutOff
     val brain = LocalBrain.current
     val haptics = LocalHaptics.current
     val level by rememberUpdatedState(active?.level ?: 0f)
-    BrainMood(Region.Auditory, dim = if (active != null) 0.42f else 0.30f, activity = if (active != null && !active.paused) 0.35f else 0.1f)
+    BrainMood(Region.Auditory, dim = if (active != null) 0.42f else 0.30f, activity = if (hearing) 0.35f else 0.1f)
     var forget by remember { mutableStateOf(false) }
 
     // On a short screen the cell makes room for the words and buttons below it.
     val edges = screenPadding(withBar = true)
-    val below = if (active != null) 332.dp else 236.dp
+    val below = (if (active != null) 332.dp else 236.dp) + if (cutOff) 124.dp else 0.dp
     val free = LocalWindowInfo.current.containerDpSize.height - edges.calculateTopPadding() - edges.calculateBottomPadding() - below
     val size by animateDpAsState(free.coerceIn(190.dp, if (active != null) 330.dp else 296.dp), spring(0.6f, 120f), label = "cell")
 
@@ -171,12 +173,12 @@ fun HearingContent(recording: RecordingState, importing: ImportState?, forming: 
         Modifier.fillMaxSize().fadingAtBars(withBar = true).verticalScroll(rememberScrollState()).padding(edges),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SectionTitle("ΑΚΟΗ", if (active != null) "Ακούω και κρατάω" else "Κράτησε μια συνομιλία για πάντα", Modifier.padding(start = 0.dp))
+        SectionTitle("ΑΚΟΗ", if (cutOff) "Δεν φτάνει ήχος" else if (active != null) "Ακούω και κρατάω" else "Κράτησε μια συνομιλία για πάντα", Modifier.padding(start = 0.dp))
         Spacer(Modifier.height(4.dp))
         Spacer(Modifier.weight(1f))
 
         Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-            HearingCell({ level }, if (active == null) CellMood.Rest else if (active.paused) CellMood.Paused else CellMood.Hearing, Modifier.fillMaxSize())
+            HearingCell({ level }, if (active == null) CellMood.Rest else if (hearing) CellMood.Hearing else CellMood.Paused, Modifier.fillMaxSize())
             // The cell swells beyond this circle, so the circle must not cut it.
             Box(
                 Modifier.fillMaxSize().clip(CircleShape).clickable(remember { MutableInteractionSource() }, null, role = Role.Button) {
@@ -205,7 +207,10 @@ fun HearingContent(recording: RecordingState, importing: ImportState?, forming: 
                             Format.time(heard?.elapsedMs ?: 0), color = Ink.Text, fontFamily = BodyFont, fontWeight = FontWeight.Light, fontSize = 54.sp, lineHeight = 62.sp,
                             style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"),
                         )
-                        Text(if (heard?.paused == true) "Σε παύση" else "Ακούω…", style = MaterialTheme.typography.bodyMedium, color = if (heard?.paused == true) Ink.Faint else Ink.Coral)
+                        Text(
+                            if (heard?.paused == true) "Σε παύση" else if (heard?.cutOff == true) "Τίποτα δεν ακούγεται" else "Ακούω…",
+                            style = MaterialTheme.typography.bodyMedium, color = if (heard?.paused == true) Ink.Faint else Ink.Coral,
+                        )
                     }
                     2 -> Text("Κρατάω την ανάμνηση…", Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleLarge, color = Ink.PaleGold)
                     else -> {
@@ -241,6 +246,9 @@ fun HearingContent(recording: RecordingState, importing: ImportState?, forming: 
             val lastProblem = lastOf(problem)
             Appearing(problem != null) {
                 Notice(Glyphs.Warning, lastProblem.orEmpty(), Ink.Coral) { GlyphButton(Glyphs.Close, "Κλείσιμο", actions.dismissError, tint = Ink.Faint) }
+            }
+            Appearing(cutOff) {
+                Notice(Glyphs.Warning, "Το κινητό δεν μου δίνει ήχο. Μήπως γίνεται κλήση, κρατάει άλλη εφαρμογή το μικρόφωνο ή είναι κλειστό από τις γρήγορες ρυθμίσεις;", Ink.Coral)
             }
             val arriving = importing?.takeIf { it.error == null }
             val arrived = lastOf(arriving)

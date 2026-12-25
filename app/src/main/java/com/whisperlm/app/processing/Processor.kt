@@ -208,7 +208,7 @@ class Processor @Inject constructor(
             withContext(NonCancellable) {
                 store(id, transcript.language, lines, diarization)
                 _understood.emit(id)
-                notifications.understood(id, dialogue.title)
+                notifications.understood(id, dialogue.title, words = lines.isNotEmpty())
             }
         } catch (e: CancellationException) {
             throw e
