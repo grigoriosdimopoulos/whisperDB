@@ -1,5 +1,6 @@
 package com.whisperlm.app.core.database
 
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
@@ -12,8 +13,9 @@ import androidx.room.RoomDatabase
         SegmentEntity::class,
         ChatMessageEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
+    autoMigrations = [AutoMigration(1, 2)],
 )
 abstract class MnemeDatabase : RoomDatabase() {
     abstract fun persons(): PersonDao

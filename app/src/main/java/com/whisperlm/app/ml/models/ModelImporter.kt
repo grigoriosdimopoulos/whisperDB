@@ -18,8 +18,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** A model on its way into the app. */
-data class ModelImport(val fraction: Float, val error: String? = null)
+/** A model on its way into the app, or what became of it. */
+data class ModelImport(val fraction: Float, val error: String? = null, val arrived: Boolean = false) {
+    val copying: Boolean get() = error == null && !arrived
+}
 
 /** Copies chosen model files, one after the other. Gigabytes take a while, so leaving the screen does not end it. */
 @Singleton
@@ -58,12 +60,13 @@ class ModelImporter @Inject constructor(
                 failure = e.inWords("Το αρχείο δεν διαβάζεται.")
             }
         }
-        _state.value = failure?.let { ModelImport(0f, it) }
+        _state.value = ModelImport(1f, failure, arrived = failure == null)
     }
 
     fun cancel() {
         job?.cancel()
     }
 
-    fun dismissError() = _state.update { if (it?.error != null) null else it }
+    /** The person has read how it ended. */
+    fun dismiss() = _state.update { if (it?.copying == false) null else it }
 }

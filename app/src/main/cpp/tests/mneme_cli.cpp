@@ -3,17 +3,26 @@
 //   mneme_cli bench model.gguf [threads]
 //   mneme_cli count model.gguf "text"                  (into how many tokens it falls apart)
 //   mneme_cli stt   model.bin vad.bin audio.wav [language]
-//   mneme_cli vad   vad.bin audio.wav
+//   mneme_cli vad   vad.bin audio.wav                  (from where to where somebody speaks)
+//   mneme_cli voice vad.bin audio.wav                  (how likely it is, for every 32 ms)
+//   mneme_cli hear  model.gguf audio.wav [language] [encoder-output.bin]   (one piece, every reading of it)
+//   mneme_cli try   model.gguf language "beams,word,name" ... -- a.wav b.wav ...
+//                   (all readings for every setting; the sound is listened to only once)
+//   mneme_cli weigh model.gguf < lines                 (how likely is each line as text: log-probability, tokens)
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <string>
 
 #include "backends.h"
+#include "cohere.h"
+#include "llama.h"
 #include "llm.h"
 #include "log.h"
 #include "stt.h"
+#include "whisper.h"
 
 using namespace mneme;
 
@@ -117,6 +126,15 @@ static int stt(const std::string & model, const std::string & vad, const std::st
     config.audio_path = audio;
     config.vad_model_path = vad;
     config.language = lang;
+    if (const char * folder = std::getenv("MNEME_LEXICON")) {
+        config.lexicon_paths = {std::string(folder) + "/el-words.bin", std::string(folder) + "/el-spoken.bin"};
+    }
+    if (const char * beams = std::getenv("MNEME_BEAMS")) {
+        config.beams = std::atoi(beams);
+    }
+    if (const char * price = std::getenv("MNEME_PRICE")) {  // "4,2": an unknown word, an unknown name
+        std::sscanf(price, "%f,%f", &config.price.word, &config.price.name);
+    }
     SttSink sink;
     float last = 0;
     bool monotonic = true;
@@ -137,7 +155,8 @@ static int stt(const std::string & model, const std::string & vad, const std::st
         std::printf("\n");
         if (std::getenv("MNEME_WORDS")) {
             for (const Word & w : s.words) {
-                std::printf("      %7.2f %7.2f%s\n", w.t0_ms / 1000.0, w.t1_ms / 1000.0, w.text.c_str());
+                std::printf("      %7.2f %7.2f %4.2f%s\n", w.t0_ms / 1000.0, w.t1_ms / 1000.0, w.confidence,
+                            w.text.c_str());
             }
         }
     };
@@ -147,6 +166,198 @@ static int stt(const std::string & model, const std::string & vad, const std::st
                 monotonic ? "monotonic" : "NOT MONOTONIC",
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
     return r.ok ? 0 : 1;
+}
+
+// How likely somebody speaks, for every 32 ms.
+static int voice(const std::string & model, const std::string & audio) {
+    whisper_vad_context_params params = whisper_vad_default_context_params();
+    params.use_gpu = false;
+    params.n_threads = 1;
+    whisper_vad_context * vad = whisper_vad_init_from_file_with_params(model.c_str(), params);
+    WavReader wav;
+    std::vector<float> pcm;
+    if (!vad || !wav.open(audio) || wav.read(0, wav.samples(), pcm) <= 0 || !whisper_vad_detect_speech(vad, pcm.data(), (int) pcm.size())) {
+        return 1;
+    }
+    for (int i = 0; i < whisper_vad_n_probs(vad); ++i) {
+        std::printf("%.3f\n", whisper_vad_probs(vad)[i]);
+    }
+    whisper_vad_free(vad);
+    return 0;
+}
+
+static int hear(const std::string & model, const std::string & audio, const std::string & lang, const char * dump) {
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
+    CohereModel cohere;
+    std::string error;
+    auto t = Clock::now();
+    if (!CohereModel::recognises(model) || !cohere.load(model, std::getenv("MNEME_THREADS") ? std::atoi(std::getenv("MNEME_THREADS")) : 4, error)) {
+        std::fprintf(stderr, "load failed: %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("# %s, loaded in %.0f ms\n", cohere.name().c_str(), ms(t));
+    WavReader wav;
+    std::vector<float> pcm;
+    if (!wav.open(audio) || wav.read(0, cohere.max_samples(), pcm) <= 0) {
+        return 1;
+    }
+    Lexicon lexicon;
+    ReadOptions options;
+    options.language = lang;
+    if (const char * folder = std::getenv("MNEME_LEXICON")) {
+        lexicon.add_file(std::string(folder) + "/el-words.bin");
+        lexicon.add_file(std::string(folder) + "/el-spoken.bin");
+        options.lexicon = &lexicon;
+        options.price = {4, 2};
+    }
+    if (const char * beams = std::getenv("MNEME_BEAMS")) {
+        options.beams = std::atoi(beams);
+    }
+    t = Clock::now();
+    if (!cohere.listen(pcm.data(), (int64_t) pcm.size())) {
+        return 1;
+    }
+    const double heard = ms(t);
+    std::vector<Reading> readings;
+    std::vector<HeardWord> words;
+    t = Clock::now();
+    if (!cohere.read(options, readings)) {
+        return 1;
+    }
+    const double read = ms(t);
+    t = Clock::now();
+    cohere.words(readings.front(), options, words);
+    std::printf("# %.1f s of sound: listened %.0f ms, wrote %zu tokens in %.0f ms, timed %.0f ms\n", pcm.size() / 16000.0,
+                heard, readings.front().tokens.size(), read, ms(t));
+    for (const Reading & r : readings) {
+        std::printf("%8.4f %8.2f %5.1f %s\n", r.score, r.acoustic, r.price, r.text.c_str());
+    }
+    for (const HeardWord & w : words) {
+        std::printf("  %6.2f %6.2f %4.2f %s\n", w.t0_ms / 1000.0, w.t1_ms / 1000.0, w.confidence, w.text.c_str());
+    }
+    if (dump) {
+        std::vector<float> out;
+        int frames = 0;
+        int width = 0;
+        cohere.encoded(out, frames, width);
+        FILE * f = std::fopen(dump, "wb");
+        std::fwrite(out.data(), sizeof(float), out.size(), f);
+        std::fclose(f);
+        std::printf("# encoder: %d x %d\n", frames, width);
+    }
+    return 0;
+}
+
+static int try_settings(const std::string & model, const std::string & lang, int argc, char ** argv) {
+    std::vector<std::string> settings;
+    std::vector<std::string> files;
+    bool behind = false;
+    for (int i = 0; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--") == 0) {
+            behind = true;
+        } else {
+            (behind ? files : settings).push_back(argv[i]);
+        }
+    }
+    CohereModel cohere;
+    std::string error;
+    if (!cohere.load(model, std::getenv("MNEME_THREADS") ? std::atoi(std::getenv("MNEME_THREADS")) : 4, error)) {
+        std::fprintf(stderr, "load failed: %s\n", error.c_str());
+        return 1;
+    }
+    Lexicon lexicon;
+    if (const char * folder = std::getenv("MNEME_LEXICON")) {
+        lexicon.add_file(std::string(folder) + "/el-words.bin");
+        lexicon.add_file(std::string(folder) + "/el-spoken.bin");
+    }
+    for (const std::string & file : files) {
+        WavReader wav;
+        std::vector<float> pcm;
+        if (!wav.open(file) || wav.read(0, wav.samples(), pcm) <= 0) {
+            return 1;
+        }
+        const std::string name = file.substr(file.rfind('/') + 1);
+        int piece = 0;
+        std::vector<Span> pieces;
+        cut_pieces(pcm, {0, (int64_t) pcm.size()}, cohere.max_samples(), pieces);
+        for (const Span & span : pieces) {
+            if (!cohere.listen(pcm.data() + span.begin, span.end - span.begin)) {
+                return 1;
+            }
+            for (const std::string & setting : settings) {
+                ReadOptions options;
+                options.language = lang;
+                std::sscanf(setting.c_str(), "%d,%f,%f", &options.beams, &options.price.word, &options.price.name);
+                options.lexicon = options.price.word > 0 ? &lexicon : nullptr;
+                std::vector<Reading> readings;
+                cohere.read(options, readings);
+                int rank = 0;
+                for (const Reading & r : readings) {
+                    std::printf("%s\t%s\t%d\t%d\t%.2f\t%.4f\t%.3f\t%.1f\t%zu\t%s\n", setting.c_str(), name.c_str(), piece,
+                                rank++, span.begin / 16000.0, r.score, r.acoustic, r.price, r.tokens.size(), r.text.c_str());
+                }
+            }
+            std::fflush(stdout);
+            ++piece;
+        }
+    }
+    return 0;
+}
+
+static int weigh(const std::string & path) {
+    llama_model_params mp = llama_model_default_params();
+    llama_model * model = llama_model_load_from_file(path.c_str(), mp);
+    if (!model) {
+        return 1;
+    }
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = 2048;
+    cp.n_batch = cp.n_ubatch = 1024;
+    cp.n_threads = cp.n_threads_batch = std::getenv("MNEME_THREADS") ? std::atoi(std::getenv("MNEME_THREADS")) : 4;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::vector<llama_token> tokens(line.size() + 8);
+        const int n = llama_tokenize(vocab, line.c_str(), (int) line.size(), tokens.data(), (int) tokens.size(), true, false);
+        if (n < 2 || n > 1000) {
+            std::printf("0 %d\n", n);
+            continue;
+        }
+        llama_memory_clear(llama_get_memory(ctx), true);
+        llama_batch batch = llama_batch_init(n, 0, 1);
+        for (int i = 0; i < n; ++i) {
+            batch.token[i] = tokens[(size_t) i];
+            batch.pos[i] = i;
+            batch.n_seq_id[i] = 1;
+            batch.seq_id[i][0] = 0;
+            batch.logits[i] = 1;
+        }
+        batch.n_tokens = n;
+        double total = 0;
+        if (llama_decode(ctx, batch) == 0) {
+            for (int i = 0; i + 1 < n; ++i) {
+                const float * logits = llama_get_logits_ith(ctx, i);
+                float top = logits[0];
+                for (int k = 1; k < n_vocab; ++k) {
+                    top = std::max(top, logits[k]);
+                }
+                double sum = 0;
+                for (int k = 0; k < n_vocab; ++k) {
+                    sum += std::exp((double) (logits[k] - top));
+                }
+                total += logits[tokens[(size_t) i + 1]] - top - std::log(sum);
+            }
+        }
+        llama_batch_free(batch);
+        std::printf("%.4f %d\n", total, n - 1);
+        std::fflush(stdout);
+    }
+    llama_free(ctx);
+    llama_model_free(model);
+    return 0;
 }
 
 int main(int argc, char ** argv) {
@@ -168,6 +379,18 @@ int main(int argc, char ** argv) {
     }
     if (mode == "stt" && argc > 4) {
         return stt(argv[2], argv[3], argv[4], argc > 5 ? argv[5] : "");
+    }
+    if (mode == "hear" && argc > 3) {
+        return hear(argv[2], argv[3], argc > 4 ? argv[4] : "", argc > 5 ? argv[5] : nullptr);
+    }
+    if (mode == "try" && argc > 4) {
+        return try_settings(argv[2], argv[3], argc - 4, argv + 4);
+    }
+    if (mode == "weigh") {
+        return weigh(argv[2]);
+    }
+    if (mode == "voice" && argc > 3) {
+        return voice(argv[2], argv[3]);
     }
     if (mode == "vad" && argc > 3) {
         SttEngine engine;

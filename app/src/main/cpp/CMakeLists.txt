@@ -77,8 +77,12 @@ endif ()
 # --- our engine ---------------------------------------------------------------
 set(MNEME_CORE
     core/backends.cpp
+    core/cohere.cpp
+    core/letters.cpp
+    core/lexicon.cpp
     core/llm.cpp
     core/log.cpp
+    core/mel.cpp
     core/stt.cpp
     core/text.cpp)
 
@@ -97,6 +101,6 @@ else ()
     target_link_libraries(mneme_core PUBLIC llama-common llama whisper ggml ${CMAKE_DL_LIBS})
     add_executable(mneme_cli tests/mneme_cli.cpp)
     target_link_libraries(mneme_cli PRIVATE mneme_core)
-    add_executable(text_test tests/text_test.cpp core/text.cpp)
+    add_executable(text_test tests/text_test.cpp core/letters.cpp core/lexicon.cpp core/text.cpp)
     target_include_directories(text_test PRIVATE core)
 endif ()

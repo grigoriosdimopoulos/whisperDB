@@ -233,7 +233,7 @@ fun List<Speaker>.colors(): List<Color> = sortedByDescending { it.speechMs }.map
 @Composable
 private fun DialogueCard(item: Found, typed: String, progress: Progress?, selected: Boolean, onClick: () -> Unit) {
     val dialogue = item.dialogue
-    val waiting = dialogue.state == DialogueState.Waiting
+    val waiting = dialogue.state == DialogueState.Waiting || dialogue.state == DialogueState.Again
     Glass(Modifier.fillMaxWidth(), accent = if (selected) Ink.Gold else Color.White, color = if (selected) Color(0xCC1B1A3C) else Ink.Panel) {
         Row(Modifier.touchable(RoundedCornerShape(24.dp), onClick = onClick).padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
             Engram(

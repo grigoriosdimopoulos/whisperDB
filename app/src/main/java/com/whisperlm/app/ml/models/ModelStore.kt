@@ -24,9 +24,27 @@ import kotlinx.coroutines.withContext
 
 enum class ModelKind { Speech, Chat }
 
-data class ModelFile(val kind: ModelKind, val file: File, val active: Boolean) {
+/** @param sharp for hearing: it also understands voices from further away, and looks words up in the dictionary */
+data class ModelFile(val kind: ModelKind, val file: File, val active: Boolean, val sharp: Boolean = false) {
     val name: String get() = file.name
     val sizeBytes: Long get() = file.length()
+}
+
+/** How well the app hears the language that is spoken. */
+enum class Ear {
+    /** There is no hearing model. */
+    None,
+
+    /** It hears, but there is something much better. */
+    Dull,
+    Sharp;
+
+    companion object {
+        fun of(models: List<ModelFile>, language: String): Ear {
+            val active = models.firstOrNull { it.kind == ModelKind.Speech && it.active } ?: return None
+            return if (active.sharp || language !in Recommended.SHARP_LANGUAGES) Sharp else Dull
+        }
+    }
 }
 
 class WrongFileException(message: String) : Complaint(message)
@@ -46,7 +64,7 @@ class ModelStore @Inject constructor(
             folder(kind).listFiles().orEmpty()
                 .filter { it.isFile && !it.name.endsWith(PART) }
                 .sortedBy { it.name.lowercase() }
-                .map { ModelFile(kind, it, it.name == active) }
+                .map { ModelFile(kind, it, it.name == active, kind == ModelKind.Speech && isSharp(it)) }
         }
     }.flowOn(Dispatchers.IO)
 
@@ -57,7 +75,7 @@ class ModelStore @Inject constructor(
      * Which kind it is, is read from the file itself and not from its name.
      */
     suspend fun add(uri: Uri, expected: ModelKind?, onProgress: (Float) -> Unit): ModelFile = withContext(Dispatchers.IO) {
-        val (name, size) = describe(uri)
+        val (given, size) = describe(uri)
         val head = ByteArray(HEAD)
         open(uri).use { input ->
             var n = 0
@@ -68,15 +86,18 @@ class ModelStore @Inject constructor(
             }
         }
         val kind = kindOf(head) ?: throw WrongFileException(
-            "Αυτό το αρχείο δεν είναι μοντέλο που μπορώ να διαβάσω. Χρειάζομαι αρχείο .gguf για τη συνομιλία " +
-                "ή αρχείο ggml .bin του Whisper για την ακοή.",
+            if (speechModelOfOthers(head)) {
+                "Αυτό το μοντέλο ακοής δεν το ξέρω. Ξέρω το Cohere Transcribe 2 (.gguf) και το Whisper (ggml-….bin)."
+            } else {
+                "Αυτό το αρχείο δεν είναι μοντέλο που μπορώ να διαβάσω. Χρειάζομαι ένα από αυτά που προτείνω, ή άλλο αρχείο .gguf για τη συνομιλία."
+            },
         )
         if (expected != null && kind != expected) {
             throw WrongFileException(
                 if (kind == ModelKind.Chat) {
-                    "Αυτό είναι μοντέλο συνομιλίας (.gguf). Εδώ χρειάζεται μοντέλο ακοής: ggml-….bin του Whisper."
+                    "Αυτό είναι μοντέλο συνομιλίας. Εδώ χρειάζεται μοντέλο ακοής, όπως το Cohere Transcribe 2."
                 } else {
-                    "Αυτό είναι μοντέλο ακοής του Whisper. Εδώ χρειάζεται μοντέλο συνομιλίας: ένα αρχείο .gguf."
+                    "Αυτό είναι μοντέλο ακοής. Εδώ χρειάζεται μοντέλο συνομιλίας, όπως το Gemma."
                 },
             )
         }
@@ -85,6 +106,8 @@ class ModelStore @Inject constructor(
             throw Complaint("Δεν υπάρχει αρκετός χώρος: χρειάζονται ${gigabytes(size)} ελεύθερα.")
         }
 
+        // Some browsers give files another ending.
+        val name = if (isGguf(head) && !given.endsWith(GGUF)) given + GGUF else given
         val target = File(folder, name)
         val part = File(folder, name + PART)
         try {
@@ -110,7 +133,7 @@ class ModelStore @Inject constructor(
         }
         activate(kind, target.name)
         revision.value++
-        ModelFile(kind, target, true)
+        ModelFile(kind, target, true, kind == ModelKind.Speech && isSharp(target))
     }
 
     suspend fun activate(kind: ModelKind, name: String?) = when (kind) {
@@ -154,7 +177,9 @@ class ModelStore @Inject constructor(
 
     companion object {
         private const val PART = ".part"
-        private const val HEAD = 64
+        private const val GGUF = ".gguf"
+        private const val HEAD = 8192
+        private const val COHERE = "cohere_v2"
         private const val RESERVE = 200L shl 20
 
         /** Counts in thousands, like download pages and the settings of the phone. */
@@ -164,14 +189,46 @@ class ModelStore @Inject constructor(
         /** Recognises a model by its first bytes. */
         fun kindOf(head: ByteArray): ModelKind? {
             if (head.size < 16) return null
-            if (String(head, 0, 4, Charsets.ISO_8859_1) == "GGUF") return ModelKind.Chat
-            // whisper.cpp files start with the number 0x67676d6c, then the size of the vocabulary (51864, 51865, 51866).
-            val int = { at: Int ->
-                (head[at].toInt() and 0xFF) or ((head[at + 1].toInt() and 0xFF) shl 8) or
-                    ((head[at + 2].toInt() and 0xFF) shl 16) or (head[at + 3].toInt() shl 24)
+            if (isGguf(head)) {
+                return when {
+                    architecture(head) == COHERE -> ModelKind.Speech
+                    speechModelOfOthers(head) -> null
+                    else -> ModelKind.Chat
+                }
             }
-            if (int(0) == 0x67676d6c && int(4) in 51_000..53_000) return ModelKind.Speech
+            // whisper.cpp files start with the number 0x67676d6c, then the size of the vocabulary (51864, 51865, 51866).
+            if (int(head, 0) == 0x67676d6c && int(head, 4) in 51_000..53_000) return ModelKind.Speech
             return null
         }
+
+        /** Whether this hearing model is one of the new kind. */
+        private fun isSharp(file: File): Boolean = runCatching {
+            val head = ByteArray(512)
+            val n = file.inputStream().use { it.read(head) }
+            isGguf(head) && architecture(head.copyOf(n)) == COHERE
+        }.getOrDefault(false)
+
+        private fun isGguf(head: ByteArray) = String(head, 0, 4, Charsets.ISO_8859_1) == "GGUF"
+
+        /** The same for a model that may be gone by now. The files of Whisper end in .bin. */
+        fun wasSharp(name: String): Boolean = name.endsWith(GGUF)
+
+        /** Speech models for the program transcribe.cpp say so near the beginning. */
+        private fun speechModelOfOthers(head: ByteArray): Boolean =
+            isGguf(head) && architecture(head) != COHERE && "stt.variant" in String(head, Charsets.ISO_8859_1)
+
+        /** The kind of network, which a GGUF file names before anything else. */
+        private fun architecture(head: ByteArray): String {
+            val text = String(head, Charsets.ISO_8859_1)
+            val key = "general.architecture"
+            val at = text.indexOf(key) + key.length // then: the type of the value, its length in eight bytes, the value
+            if (at < key.length || at + 12 > head.size) return ""
+            val length = int(head, at + 4).coerceIn(0, 64)
+            return text.substring(at + 12, (at + 12 + length).coerceAtMost(text.length))
+        }
+
+        private fun int(bytes: ByteArray, at: Int): Int =
+            (bytes[at].toInt() and 0xFF) or ((bytes[at + 1].toInt() and 0xFF) shl 8) or
+                ((bytes[at + 2].toInt() and 0xFF) shl 16) or (bytes[at + 3].toInt() shl 24)
     }
 }

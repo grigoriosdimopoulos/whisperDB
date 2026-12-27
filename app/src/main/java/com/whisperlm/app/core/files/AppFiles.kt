@@ -23,7 +23,7 @@ class AppFiles @Inject constructor(@ApplicationContext private val context: Cont
 
     /** Models are large and can be downloaded again, so they stay out of backups. */
     val models: File get() = folder(File(context.noBackupFilesDir, "models"))
-    val bundled: File get() = folder(File(context.noBackupFilesDir, "bundled"))
+    private val unpacked: File get() = folder(File(context.noBackupFilesDir, "bundled"))
     val gpuCache: File get() = folder(File(context.cacheDir, "gpu"))
     val libraries: File get() = File(context.applicationInfo.nativeLibraryDir)
 
@@ -31,15 +31,15 @@ class AppFiles @Inject constructor(@ApplicationContext private val context: Cont
 
     fun newRecording(): File = File(recordings, "${UUID.randomUUID()}.wav")
 
-    /** Copies a model that ships inside the app to disk, once per app version. */
+    /** Copies a file that ships inside the app, in the assets, to disk: once per app version. */
     @Synchronized
-    fun bundledModel(name: String): File {
-        val target = File(bundled, name)
-        val stamp = File(bundled, "$name.stamp")
+    fun bundled(folder: String, name: String): File {
+        val target = File(unpacked, name)
+        val stamp = File(unpacked, "$name.stamp")
         val version = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
         if (target.exists() && stamp.exists() && stamp.readText() == version) return target
-        val part = File(bundled, "$name.part")
-        context.assets.open("models/$name").use { input -> part.outputStream().use { input.copyTo(it, 1 shl 16) } }
+        val part = File(unpacked, "$name.part")
+        context.assets.open("$folder/$name").use { input -> part.outputStream().use { input.copyTo(it, 1 shl 16) } }
         if (!part.renameTo(target)) throw IOException("cannot store $name")
         stamp.writeText(version)
         return target

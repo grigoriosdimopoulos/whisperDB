@@ -18,6 +18,9 @@ constexpr int64_t kBlock = 5 * 60 * kRate;      // work on five minutes at a tim
 constexpr int64_t kCutWindow = 60 * kRate;      // where to look for a silence to cut at
 constexpr int64_t kGap = kRate / 10;            // silence put between joined speech spans
 constexpr int64_t kMinSpeech = kRate / 4;
+constexpr int64_t kVadStep = 512;               // the detector gives one number for this many samples
+constexpr float kNobody = 0.03f;                // below it nobody speaks, not even at the other end of the room
+constexpr int64_t kSilence = 4 * kRate;         // worth leaving out, with a second kept on each side
 
 uint32_t le32(const unsigned char * p) {
     return (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
@@ -120,37 +123,62 @@ SttEngine::~SttEngine() {
 void SttEngine::unload() {
     cancel();
     std::lock_guard<std::mutex> lock(mutex_);
-    if (ctx_) {
-        whisper_free(ctx_);
-        ctx_ = nullptr;
-    }
+    unload_model_locked();
     if (vad_) {
         whisper_vad_free(vad_);
         vad_ = nullptr;
     }
     vad_path_.clear();
+    lexicon_.reset();
+    lexicon_paths_.clear();
+}
+
+void SttEngine::unload_model_locked() {
+    if (ctx_) {
+        whisper_free(ctx_);
+        ctx_ = nullptr;
+    }
+    cohere_.reset();
 }
 
 bool SttEngine::loaded() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return ctx_ != nullptr;
+    return ctx_ != nullptr || cohere_ != nullptr;
 }
 
 std::string SttEngine::description() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return ctx_ ? whisper_model_type_readable(ctx_) : "";
+    return cohere_ ? cohere_->name() : ctx_ ? whisper_model_type_readable(ctx_) : "";
 }
 
 bool SttEngine::multilingual() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return ctx_ && whisper_is_multilingual(ctx_);
+    return cohere_ || (ctx_ && whisper_is_multilingual(ctx_));
 }
+
+namespace {
+
+// One fast core stays free for the interface.
+int choose_threads(int wanted) {
+    const int fast = (int) cpu_topology().fast_cores.size();
+    return wanted > 0 ? wanted : std::max(1, std::min(fast > 4 ? fast - 1 : fast, 6));
+}
+
+} // namespace
 
 bool SttEngine::load(const std::string & path) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (ctx_) {
-        whisper_free(ctx_);
-        ctx_ = nullptr;
+    unload_model_locked();
+    if (CohereModel::recognises(path)) {
+        auto model = std::make_unique<CohereModel>();
+        std::string error;
+        if (!model->load(path, choose_threads(0), error)) {
+            MLOGE("speech model: %s", error.c_str());
+            return false;
+        }
+        model->watch(&cancel_);
+        cohere_ = std::move(model);
+        return true;
     }
     whisper_context_params params = whisper_context_default_params();
     params.use_gpu = false;
@@ -174,10 +202,25 @@ bool SttEngine::ensure_vad_locked(const std::string & path) {
     return vad_ != nullptr;
 }
 
+void SttEngine::ensure_lexicon_locked(const SttConfig & config) {
+    if (!lexicon_ || lexicon_paths_ != config.lexicon_paths) {
+        lexicon_ = std::make_unique<Lexicon>();
+        for (const std::string & path : config.lexicon_paths) {
+            if (!lexicon_->add_file(path)) {
+                MLOGW("cannot read the word list %s", path.c_str());
+            }
+        }
+        lexicon_paths_ = config.lexicon_paths;
+    }
+    lexicon_->set_names(config.names);
+}
+
 bool SttEngine::speech_in_block_locked(const std::vector<float> & pcm, std::vector<Span> & out) {
     out.clear();
     whisper_vad_params params = whisper_vad_default_params();
-    params.threshold = 0.45f;
+    // The usual 0.5 is made for a microphone near the mouth. From three meters away it
+    // loses a third of what people say, and Whisper then guesses at the scraps that are left.
+    params.threshold = 0.12f;
     params.min_speech_duration_ms = 200;
     params.min_silence_duration_ms = 350;
     params.speech_pad_ms = 180;
@@ -206,10 +249,37 @@ bool SttEngine::speech_in_block_locked(const std::vector<float> & pcm, std::vect
 
 namespace {
 
+// The quietest moment between two places: where nobody talks, or at least
+// where a word is least likely to be cut in half.
+int64_t quietest(const float * pcm, int64_t from, int64_t to) {
+    constexpr int64_t kWindow = 3 * kRate / 10;
+    constexpr int64_t kStep = kRate / 100;
+    if (to - from <= kWindow) {
+        return (from + to) / 2;
+    }
+    double sum = 0;
+    for (int64_t i = from; i < from + kWindow; ++i) {
+        sum += (double) pcm[i] * pcm[i];
+    }
+    double lowest = sum;
+    int64_t best = from;
+    for (int64_t at = from; at + kWindow + kStep <= to; at += kStep) {
+        for (int64_t i = at; i < at + kStep; ++i) {
+            sum += (double) pcm[i + kWindow] * pcm[i + kWindow] - (double) pcm[i] * pcm[i];
+        }
+        if (sum < lowest) {
+            lowest = sum;
+            best = at + kStep;
+        }
+    }
+    return best + kWindow / 2;
+}
+
 // The place to end a block: the middle of the longest silence near its end.
-int64_t cut_point(const std::vector<Span> & speech, int64_t length) {
+int64_t cut_point(const std::vector<Span> & speech, const std::vector<float> & pcm) {
+    const int64_t length = (int64_t) pcm.size();
     int64_t best_gap = 0;
-    int64_t cut = length;
+    int64_t cut = 0;
     const int64_t from = std::max<int64_t>(length / 2, length - kCutWindow);
     for (size_t i = 0; i < speech.size(); ++i) {
         const int64_t gap_begin = speech[i].end;
@@ -220,7 +290,7 @@ int64_t cut_point(const std::vector<Span> & speech, int64_t length) {
             cut = middle;
         }
     }
-    return cut;
+    return best_gap > 0 ? cut : quietest(pcm.data(), length - std::min(length, 10 * kRate), length);
 }
 
 struct CallbackData {
@@ -233,6 +303,17 @@ struct CallbackData {
     int64_t block_length;
     int * count;
 };
+
+// Also true for a lone half of a letter.
+bool has_letters(const std::string & text) {
+    for (size_t i = 0; i < text.size();) {
+        const char32_t c = utf8_next(text, i);
+        if (c == 0xFFFD || letter_of(c).script != Script::None) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void emit_segments(whisper_context * ctx, whisper_state * state, int n_new, void * user) {
     auto * d = static_cast<CallbackData *>(user);
@@ -262,13 +343,15 @@ void emit_segments(whisper_context * ctx, whisper_state * state, int n_new, void
             const std::string text = raw;
             const int64_t w0 = to_ms(to_source(*d->pieces, std::max<int64_t>(0, data.t0) * kRate / 100));
             const int64_t w1 = to_ms(to_source(*d->pieces, std::max<int64_t>(data.t0, data.t1 - 1) * kRate / 100));
+            const float sure = has_letters(text) ? data.p : 1.0f;  // a doubtful comma is no doubtful word
             if (seg.words.empty() || text[0] == ' ') {
-                seg.words.push_back({w0, std::max(w0, w1), text});
+                seg.words.push_back({w0, std::max(w0, w1), text, sure});
             } else {
                 // Later pieces of a word, and the punctuation behind it. A piece may
                 // even be half a letter, so the bytes are simply joined.
                 seg.words.back().text += text;
                 seg.words.back().t1_ms = std::max(seg.words.back().t1_ms, w1);
+                seg.words.back().confidence = std::min(seg.words.back().confidence, sure);
             }
             p_sum += data.p;
             ++p_count;
@@ -288,20 +371,27 @@ void emit_segments(whisper_context * ctx, whisper_state * state, int n_new, void
 
 SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) {
     std::lock_guard<std::mutex> lock(mutex_);
-    SttResult result;
     cancel_ = false;
-    if (!ctx_) {
-        return result;
+    if (!ctx_ && !cohere_) {
+        return {};
     }
     WavReader wav;
     if (!wav.open(config.audio_path)) {
         MLOGE("not a 16 kHz mono 16-bit WAV file");
-        return result;
+        return {};
     }
-    const bool have_vad = !config.vad_model_path.empty() && ensure_vad_locked(config.vad_model_path);
+    return cohere_ ? transcribe_cohere_locked(config, sink, wav) : transcribe_whisper_locked(config, sink, wav);
+}
 
-    const int fast = (int) cpu_topology().fast_cores.size();
-    const int threads = config.threads > 0 ? config.threads : std::max(1, std::min(fast > 4 ? fast - 1 : fast, 6));
+SttResult SttEngine::transcribe_whisper_locked(const SttConfig & config, const SttSink & sink, WavReader & wav) {
+    SttResult result;
+    const bool have_vad = !config.vad_model_path.empty() && ensure_vad_locked(config.vad_model_path);
+    const int threads = choose_threads(config.threads);
+    std::string prompt;  // whisper spells names better when it has seen them, but reads only a short text
+    for (size_t i = 0; i < std::min<size_t>(config.names.size(), 12); ++i) {
+        prompt += (prompt.empty() ? "" : ", ") + config.names[i];
+    }
+    prompt += prompt.empty() ? "" : ".";
     const int64_t total = wav.samples();
     std::string language = whisper_is_multilingual(ctx_) ? config.language : "en";
 
@@ -320,7 +410,7 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
             speech.assign(1, Span{0, (int64_t) pcm.size()});
         }
         const bool last = pos + (int64_t) pcm.size() >= total;
-        const int64_t cut = last ? (int64_t) pcm.size() : cut_point(speech, (int64_t) pcm.size());
+        const int64_t cut = last ? (int64_t) pcm.size() : cut_point(speech, pcm);
 
         // Join what is speech and leave the silence out: faster, and it keeps
         // whisper from inventing sentences where nobody talks.
@@ -353,7 +443,6 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
             whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
             params.n_threads = threads;
             params.language = language.empty() ? "auto" : language.c_str();
-            params.translate = config.translate;
             params.no_context = true;
             params.token_timestamps = true;
             params.suppress_blank = true;
@@ -364,7 +453,7 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
             params.print_timestamps = false;
             params.greedy.best_of = 1;
             params.temperature_inc = 0.4f;  // at most two retries for a difficult window
-            params.initial_prompt = config.initial_prompt.empty() ? nullptr : config.initial_prompt.c_str();
+            params.initial_prompt = prompt.empty() ? nullptr : prompt.c_str();
             params.new_segment_callback = [](whisper_context * ctx, whisper_state * state, int n_new, void * user) {
                 emit_segments(ctx, state, n_new, user);
             };
@@ -406,6 +495,165 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
             sink.on_progress((float) ((double) pos / total));
         }
     }
+    result.ok = true;
+    return result;
+}
+
+namespace {
+
+bool ends_sentence(const std::string & word) {
+    for (const char * mark : {".", "!", "?", ";", "…", "·"}) {
+        const size_t n = std::strlen(mark);
+        if (word.size() >= n && word.compare(word.size() - n, n, mark) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+// Pieces of about the same length: a short rest at the end would have to be
+// understood without what was said before it.
+void cut_pieces(const std::vector<float> & pcm, const Span & part, int64_t longest, std::vector<Span> & out) {
+    for (int64_t begin = part.begin; begin < part.end;) {
+        const int64_t rest = part.end - begin;
+        int64_t end = part.end;
+        if (rest > longest) {
+            const int64_t ideal = begin + rest / ((rest + longest - 1) / longest);
+            end = quietest(pcm.data(), std::max(begin + longest / 3, ideal - 5 * kRate), std::min(begin + longest, ideal + 5 * kRate));
+        }
+        out.push_back({begin, end});
+        begin = end;
+    }
+}
+
+namespace {
+
+// Leaves out the long stretches in which the detector hears nobody at all. From a
+// few meters away it misses much of what people say, so any doubt counts as a voice.
+std::vector<Span> audible(const float * chance, int count, int64_t samples) {
+    std::vector<Span> out;
+    for (int i = 0; i < count; ++i) {
+        if (chance[i] < kNobody) {
+            continue;
+        }
+        const int64_t begin = std::max<int64_t>(0, i * kVadStep - kRate);
+        const int64_t end = std::min(samples, (i + 1) * kVadStep + kRate);
+        if (out.empty() || begin - out.back().end > kSilence) {
+            out.push_back({out.empty() && begin < kSilence ? 0 : begin, end});
+        } else {
+            out.back().end = std::max(out.back().end, end);
+        }
+    }
+    if (!out.empty() && samples - out.back().end < kSilence) {
+        out.back().end = samples;
+    }
+    return out;
+}
+
+} // namespace
+
+SttResult SttEngine::transcribe_cohere_locked(const SttConfig & config, const SttSink & sink, WavReader & wav) {
+    SttResult result;
+    const bool have_vad = !config.vad_model_path.empty() && ensure_vad_locked(config.vad_model_path);
+    ensure_lexicon_locked(config);
+    ReadOptions options;
+    options.language = cohere_->speaks(config.language) ? config.language : "";
+    options.beams = config.beams;
+    options.lexicon = lexicon_.get();
+    options.price = config.price;
+
+    const int64_t total = wav.samples();
+    const int64_t longest = cohere_->max_samples();
+    std::vector<float> pcm;
+    std::vector<Span> speech;
+    int64_t greek = 0;
+    int64_t letters = 0;
+    for (int64_t pos = 0; pos < total;) {
+        if (wav.read(pos, kBlock, pcm) <= 0) {
+            break;
+        }
+        const bool last = pos + (int64_t) pcm.size() >= total;
+        int64_t cut = (int64_t) pcm.size();
+        if (!last) {
+            cut = quietest(pcm.data(), cut - 10 * kRate, cut);
+        }
+        std::vector<Span> parts = {{0, cut}};
+        if (have_vad && speech_in_block_locked(pcm, speech)) {
+            std::vector<Span> absolute;
+            for (const Span & s : speech) {
+                if (std::min(s.end, cut) - s.begin >= kMinSpeech) {
+                    absolute.push_back({pos + s.begin, pos + std::min(s.end, cut)});
+                }
+            }
+            if (sink.on_speech) {
+                sink.on_speech(absolute);
+            }
+            parts = audible(whisper_vad_probs(vad_), whisper_vad_n_probs(vad_), (int64_t) pcm.size());
+        }
+        std::vector<Span> pieces;
+        for (Span & part : parts) {
+            part.end = std::min(part.end, cut);
+            cut_pieces(pcm, part, longest, pieces);
+        }
+
+        for (const auto & [begin, end] : pieces) {
+            std::vector<HeardWord> words;
+            std::vector<Reading> readings;
+            const bool heard = cohere_->listen(pcm.data() + begin, end - begin) && cohere_->read(options, readings) &&
+                               cohere_->words(readings.front(), options, words);
+            if (cancel_) {
+                result.cancelled = true;
+                return result;
+            }
+            if (!heard && end - begin > kRate) {
+                MLOGE("could not work on the piece at %lld s", (long long) ((pos + begin) / kRate));
+                return result;
+            }
+            Segment segment;
+            const auto emit = [&] {
+                if (!segment.words.empty()) {
+                    float sum = 0;
+                    for (const Word & w : segment.words) {
+                        sum += w.confidence;
+                    }
+                    segment.t0_ms = segment.words.front().t0_ms;
+                    segment.t1_ms = segment.words.back().t1_ms;
+                    segment.confidence = sum / (float) segment.words.size();
+                    ++result.segments;
+                    if (sink.on_segment) {
+                        sink.on_segment(segment);
+                    }
+                }
+                segment = Segment();
+            };
+            for (const HeardWord & w : words) {
+                const int64_t offset = to_ms(pos + begin);
+                if (!segment.words.empty() && offset + w.t0_ms - segment.words.back().t1_ms > 1500) {
+                    emit();
+                }
+                segment.words.push_back({offset + w.t0_ms, offset + w.t1_ms, " " + w.text, w.confidence});
+                for (size_t i = 0; i < w.text.size();) {
+                    const Script script = letter_of(utf8_next(w.text, i)).script;
+                    greek += script == Script::Greek;
+                    letters += script == Script::Greek || script == Script::Other;
+                }
+                if (ends_sentence(w.text)) {
+                    emit();
+                }
+            }
+            emit();
+            if (sink.on_progress) {
+                sink.on_progress((float) ((double) (pos + end) / total));
+            }
+        }
+        pos += cut;
+        if (sink.on_progress) {
+            sink.on_progress((float) ((double) pos / total));
+        }
+    }
+    result.language = !options.language.empty() ? options.language : letters == 0 ? "" : 2 * greek >= letters ? "el" : "en";
     result.ok = true;
     return result;
 }

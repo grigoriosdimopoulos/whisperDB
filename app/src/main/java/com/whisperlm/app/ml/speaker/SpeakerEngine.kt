@@ -26,8 +26,8 @@ class SpeakerEngine @Inject constructor(private val files: AppFiles, private val
     private suspend fun <T> use(block: suspend (Diarizer) -> T): T = mutex.withLock {
         withContext(Dispatchers.Default) {
             SpeakerModels(
-                files.bundledModel("speaker-segmentation.onnx"),
-                files.bundledModel("speaker-embedding.onnx"),
+                files.bundled("models", "speaker-segmentation.onnx"),
+                files.bundled("models", "speaker-embedding.onnx"),
                 threads = runtime.cores.second.coerceIn(2, 4),
             ).use { block(Diarizer(it)) }
         }

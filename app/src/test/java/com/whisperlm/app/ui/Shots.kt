@@ -24,7 +24,7 @@ import java.io.File
  * a folder; a picture brain-<name>.png in it takes the place of the living background.
  */
 internal object Shots {
-    val folder: File? = System.getenv("MNEME_SHOTS")?.let(::File)
+    val folder: File? = System.getenv("MNEME_SHOTS")?.let(::File)?.apply { mkdirs() }
 
     @Composable
     fun Stage(background: String = "b0", dim: Float = 0.35f, content: @Composable () -> Unit) {

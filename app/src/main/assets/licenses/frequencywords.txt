@@ -1,0 +1,10 @@
+FrequencyWords
+Hermit Dave, https://github.com/hermitdave/FrequencyWords
+Μετρημένες λέξεις από τους υποτίτλους του http://www.opensubtitles.org/, μέσα από τη συλλογή OPUS OpenSubtitles2018 (https://opus.nlpl.eu/OpenSubtitles2018.php).
+
+The word list in this app (lexicon/el-spoken.bin) is made from content/2018/el/el_full.txt. It was changed: only words that appear often and that the dictionary elspell lacks were kept, without how often they appear, in another file format. The program that makes it is scripts/build-lexicon.py in the source code of the app.
+
+This list is shared under the same licence as the original: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
+https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+It is offered as it is, without warranties of any kind.

@@ -97,7 +97,7 @@ class InitiationActions(
     val askMicrophone: () -> Unit = {},
     val askNotifications: () -> Unit = {},
     val cancelImport: () -> Unit = {},
-    val dismissImportError: () -> Unit = {},
+    val dismissImport: () -> Unit = {},
     val finish: () -> Unit = {},
 )
 
@@ -125,7 +125,7 @@ fun InitiationScreen(model: InitiationModel, workshop: WorkshopModel) {
             askMicrophone = { microphone.launch(Manifest.permission.RECORD_AUDIO) },
             askNotifications = { if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) },
             cancelImport = workshop::cancelImport,
-            dismissImportError = workshop::dismissImportError,
+            dismissImport = workshop::dismissImport,
             finish = model::finish,
         )
     }
@@ -241,14 +241,14 @@ private fun Name(known: String?, save: (String) -> Unit, next: () -> Unit) {
 private fun Senses(state: WorkshopState, models: ModelActions, actions: InitiationActions, next: () -> Unit) {
     val own = state.models.orEmpty()
     val complete = ModelKind.entries.all { kind -> own.any { it.kind == kind } }
-    val copying = state.importing != null && state.importing.error == null
+    val copying = state.importing?.copying == true
     Step("Συνέχεια", next, if (complete || copying) null else "Αργότερα") {
         Title(
             "ΑΚΟΗ ΚΑΙ ΝΟΥΣ", "Δύο μοντέλα, μία φορά",
             "Για να μη χρειάζομαι ποτέ διαδίκτυο, τα κατεβάζει ο περιηγητής σου και μου τα δίνεις ως αρχεία. Μπορείς να διαλέξεις και τα δύο μαζί.",
         )
         Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ImportCard(state.importing, actions.cancelImport, actions.dismissImportError)
+            ImportCard(state.importing, actions.cancelImport, actions.dismissImport)
             EngineCard(state)
             Heading(Glyphs.Ear, "Ἀκοή", "Το μοντέλο που γράφει όσα ακούω", Ink.Teal)
             ModelSection(ModelKind.Speech, own, copying, models)

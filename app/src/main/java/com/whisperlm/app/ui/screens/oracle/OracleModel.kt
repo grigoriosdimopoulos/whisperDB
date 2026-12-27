@@ -72,7 +72,7 @@ class OracleModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val memory: StateFlow<Memory?> = combine(dialogues.dialogues, people.people, models.models) { d, p, m ->
-        val ready = d.filter { it.state == DialogueState.Ready }
+        val ready = d.filter { it.state.hasText }
         val hears = m.any { it.kind == ModelKind.Speech && it.active }
         Memory(ready.size, suggest(ready, p), if (hears) d.count { it.state == DialogueState.Waiting } else 0)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

@@ -61,11 +61,13 @@ data class DialogueEntity(
     val state: Int = STATE_WAITING,
     /** Loudness over time, one byte per slice, drawn as the signal of the recording. */
     val waveform: ByteArray = ByteArray(0),
+    /** The file name of the hearing model that wrote it down. */
+    @ColumnInfo(defaultValue = "") val ear: String = "",
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || (other is DialogueEntity && id == other.id && title == other.title &&
             audioFile == other.audioFile && recordedAt == other.recordedAt && createdAt == other.createdAt &&
-            durationMs == other.durationMs && language == other.language && state == other.state &&
+            durationMs == other.durationMs && language == other.language && state == other.state && ear == other.ear &&
             waveform.contentEquals(other.waveform))
 
     override fun hashCode(): Int = id.hashCode() * 31 + title.hashCode()
@@ -75,6 +77,9 @@ data class DialogueEntity(
         const val STATE_WAITING = 0
         const val STATE_READY = 1
         const val STATE_FAILED = 2
+
+        /** Written down, and to be listened to once more. The old text counts until there is a new one. */
+        const val STATE_AGAIN = 3
     }
 }
 
@@ -127,6 +132,8 @@ data class SegmentEntity(
     @ColumnInfo(name = "start_ms") val startMs: Long,
     @ColumnInfo(name = "end_ms") val endMs: Long,
     val text: String,
+    /** When each word was said and how clearly it was heard, see Mapping.kt. Empty after a correction. */
+    @ColumnInfo(defaultValue = "") val words: String = "",
 )
 
 @Entity(tableName = "chat_messages")

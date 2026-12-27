@@ -20,6 +20,7 @@ import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.speaker.Diarization
 import com.whisperlm.app.ml.speaker.SpeakerEngine
 import com.whisperlm.app.ml.speaker.VoiceMatcher
+import com.whisperlm.app.ml.whisper.Transcript
 import com.whisperlm.app.ml.whisper.TranscriptSegment
 import com.whisperlm.app.ml.whisper.WhisperEngine
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -120,12 +121,19 @@ class Processor @Inject constructor(
         bell.trySend(Unit)
     }
 
-    /** Listens to a recording again, for example with a better model. */
-    suspend fun again(id: Long) {
-        abandoned -= id
-        _errors.update { it - id }
-        dialogues.markWaiting(id)
+    /** Listens to recordings again, for example with a better model. */
+    suspend fun again(ids: List<Long>) {
+        abandoned -= ids.toSet()
+        _errors.update { it - ids.toSet() }
+        dialogues.hearAgain(ids)
         wake()
+    }
+
+    /** Leaves the recordings as they are that were to be listened to again. */
+    suspend fun enough() {
+        val left = dialogues.leaveAsTheyAre()
+        current?.takeIf { it.first in left }?.second?.cancel()
+        _progress.update { it - left }
     }
 
     /** Lets go of a dialogue that is being deleted. What still runs for it ends at the next opportunity and is not stored. */
@@ -188,7 +196,7 @@ class Processor @Inject constructor(
             var soFar = Progress(Stage.Words, voices = diarization.voices.size)
             report(id, soFar)
             val transcript = whisper.transcribe(
-                audio, settings.current().language, people.names().take(12),
+                audio, settings.current().language, people.names(),
                 object : WhisperEngine.Listener {
                     override fun onProgress(fraction: Float) {
                         soFar = soFar.copy(fraction = fraction)
@@ -206,7 +214,7 @@ class Processor @Inject constructor(
             val lines = Aligner.align(transcript.segments, diarization.turns)
             report(id, Progress(Stage.Storing, 1f, lines, diarization.voices.size))
             withContext(NonCancellable) {
-                store(id, transcript.language, lines, diarization)
+                store(id, transcript, lines, diarization)
                 _understood.emit(id)
                 notifications.understood(id, dialogue.title, words = lines.isNotEmpty())
             }
@@ -222,7 +230,7 @@ class Processor @Inject constructor(
         }
     }
 
-    private suspend fun store(id: Long, language: String, lines: List<ProcessedLine>, diarization: Diarization) {
+    private suspend fun store(id: Long, transcript: Transcript, lines: List<ProcessedLine>, diarization: Diarization) {
         val speakingMs = lines.groupBy { it.speaker }.mapValues { (_, own) -> own.sumOf { it.endMs - it.startMs } }
         // Voices that said nothing we could write down are of no use to anyone.
         val present = speakingMs.keys.sorted()
@@ -236,8 +244,8 @@ class Processor @Inject constructor(
                 personId = matches.getOrNull(original)?.takeIf { it.certain }?.personId,
             )
         }
-        val renumbered = lines.map { ProcessedLine(present.indexOf(it.speaker), it.startMs, it.endMs, it.text) }
-        dialogues.saveResult(id, ProcessedDialogue(language, renumbered, voices))
+        val renumbered = lines.map { ProcessedLine(present.indexOf(it.speaker), it.startMs, it.endMs, it.text, it.words) }
+        dialogues.saveResult(id, ProcessedDialogue(transcript.language, renumbered, voices, transcript.ear))
     }
 
     private fun memoryIsTight(): Boolean {

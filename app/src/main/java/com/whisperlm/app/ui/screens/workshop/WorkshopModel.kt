@@ -8,6 +8,7 @@ import com.whisperlm.app.core.settings.AppSettings
 import com.whisperlm.app.core.settings.GpuMode
 import com.whisperlm.app.core.settings.Settings
 import com.whisperlm.app.data.DialogueRepository
+import com.whisperlm.app.domain.DialogueState
 import com.whisperlm.app.ml.NativeRuntime
 import com.whisperlm.app.ml.llm.LlmEngine
 import com.whisperlm.app.ml.llm.LlmState
@@ -18,6 +19,7 @@ import com.whisperlm.app.ml.models.ModelImporter
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.processing.KeepAlive
+import com.whisperlm.app.processing.Processor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,7 @@ class WorkshopModel @Inject constructor(
     private val importer: ModelImporter,
     private val settings: AppSettings,
     private val llm: LlmEngine,
+    private val listener: Processor,
     keepAlive: KeepAlive,
     dialogues: DialogueRepository,
     files: AppFiles,
@@ -66,9 +69,27 @@ class WorkshopModel @Inject constructor(
         Room(files.recordings.listFiles().orEmpty().sumOf { it.length() }, models.sumOf { it.sizeBytes }, files.models.usableSpace)
     }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** Conversations that could be written down better than they are. */
+    val dull: StateFlow<List<Long>> = combine(dialogues.dialogues, store.models) { all, models ->
+        if (models.none { it.kind == ModelKind.Speech && it.active && it.sharp }) return@combine emptyList()
+        all.filter { it.state == DialogueState.Ready && it.audioFile != null && !ModelStore.wasSharp(it.ear) }.map { it.id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val again: StateFlow<Int> = dialogues.dialogues.map { all -> all.count { it.state == DialogueState.Again } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    fun hearAgain() {
+        val ids = dull.value
+        viewModelScope.launch { listener.again(ids) }
+    }
+
+    fun enough() {
+        viewModelScope.launch { listener.enough() }
+    }
+
     fun add(uris: List<Uri>) = importer.add(uris)
     fun cancelImport() = importer.cancel()
-    fun dismissImportError() = importer.dismissError()
+    fun dismissImport() = importer.dismiss()
 
     fun activate(model: ModelFile) {
         if (model.active) return

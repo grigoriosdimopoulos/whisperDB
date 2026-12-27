@@ -27,10 +27,12 @@ import com.whisperlm.app.core.settings.GpuMode
 import com.whisperlm.app.core.settings.Settings
 import com.whisperlm.app.ml.llm.LlmState
 import com.whisperlm.app.ml.llm.Tuning
+import com.whisperlm.app.ml.models.Ear
 import com.whisperlm.app.ml.models.ModelFile
 import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.ui.brain.BrainMood
 import com.whisperlm.app.ui.brain.Region
 import com.whisperlm.app.ui.components.AxonProgress
@@ -64,16 +66,22 @@ data class WorkshopState(
     val processor: String = "",
     val room: Room? = null,
     val listening: Boolean = false,
+    /** Conversations that an older ear wrote down, although there is a better one now. */
+    val dull: Int = 0,
+    /** Conversations that are being listened to again. */
+    val again: Int = 0,
 )
 
 class WorkshopActions(
     val back: () -> Unit = {},
     val cancelImport: () -> Unit = {},
-    val dismissImportError: () -> Unit = {},
+    val dismissImport: () -> Unit = {},
     val setLanguage: (String) -> Unit = {},
     val setGpu: (GpuMode) -> Unit = {},
     val testGpu: () -> Unit = {},
     val measureAgain: () -> Unit = {},
+    val hearAgain: () -> Unit = {},
+    val enough: () -> Unit = {},
 )
 
 @Composable
@@ -82,16 +90,18 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit) {
         model.models.collectAsStateWithLifecycle().value, model.importing.collectAsStateWithLifecycle().value, model.preferences.collectAsStateWithLifecycle().value,
         model.engine.collectAsStateWithLifecycle().value, model.testingGpu.collectAsStateWithLifecycle().value, model.tuning.collectAsStateWithLifecycle().value,
         model.processor.collectAsStateWithLifecycle().value, model.room.collectAsStateWithLifecycle().value, model.listening.collectAsStateWithLifecycle().value,
+        model.dull.collectAsStateWithLifecycle().value.size, model.again.collectAsStateWithLifecycle().value,
     )
     val actions = remember(model) {
-        WorkshopActions(back, model::cancelImport, model::dismissImportError, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain)
+        WorkshopActions(back, model::cancelImport, model::dismissImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough)
     }
     WorkshopContent(state, rememberModelActions(model::add, model::activate, model::delete), actions)
 }
 
 @Composable
 fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: WorkshopActions) {
-    BrainMood(Region.Prefrontal, dim = 0.52f, activity = if (state.importing != null || state.testingGpu) 0.6f else 0.1f)
+    val copying = state.importing?.copying == true
+    BrainMood(Region.Prefrontal, dim = 0.52f, activity = if (copying || state.testingGpu) 0.6f else 0.1f)
     Column(
         Modifier.fillMaxSize().fadingAtBars(withBar = false).verticalScroll(rememberScrollState()).padding(screenPadding(withBar = false, extraTop = 8.dp, extraBottom = 30.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -102,17 +112,28 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
         }
         val all = state.models ?: return@Column
         Column(Modifier.widthIn(max = 640.dp).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ImportCard(state.importing, actions.cancelImport, actions.dismissImportError)
+            ImportCard(state.importing, actions.cancelImport, actions.dismissImport)
 
             Heading(Glyphs.Ear, "Ἀκοή", "Το μοντέλο που γράφει όσα ακούω", Ink.Teal)
-            ModelSection(ModelKind.Speech, all, state.importing?.error == null && state.importing != null, models)
+            val dull = Ear.of(all, state.settings?.language ?: "el") == Ear.Dull && all.none { it.sharp }
+            ModelSection(ModelKind.Speech, all, copying, models, dull)
+            val rehearing = state.takeIf { it.dull > 0 || it.again > 0 }
+            val lastRehearing = lastOf(rehearing)
+            AnimatedVisibility(rehearing != null) { lastRehearing?.let { Rehearing(it, actions) } }
 
             Heading(Glyphs.Mind, "Νοῦς", "Το μοντέλο που σκέφτεται και απαντά")
             EngineCard(state)
-            ModelSection(ModelKind.Chat, all, state.importing?.error == null && state.importing != null, models)
+            ModelSection(ModelKind.Chat, all, copying, models)
 
             Heading(Glyphs.Language, "Γλῶσσα", "Σε ποια γλώσσα μιλάτε συνήθως;", Ink.Violet)
             Languages(state.settings?.language ?: "el", actions.setLanguage)
+            val ear = all.firstOrNull { it.kind == ModelKind.Speech && it.active }
+            AnimatedVisibility(ear?.sharp == true && state.settings?.language !in Recommended.SHARP_LANGUAGES) {
+                Text(
+                    "Το μοντέλο ακοής που έχεις δεν ξέρει αυτή τη γλώσσα. Για αυτήν χρειάζεται το Whisper.", Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall, color = Ink.Coral,
+                )
+            }
 
             if (all.any { it.kind == ModelKind.Chat && it.active }) {
                 Heading(Glyphs.Bolt, "Τάχος", "Πόσο γρήγορα σκέφτεται αυτό το κινητό", Ink.Coral)
@@ -128,6 +149,37 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
                         Fact("Ελεύθερα", ModelStore.gigabytes(room.free))
                     }
                 }
+            }
+        }
+    }
+}
+
+/** What an older ear wrote down can be written again by the new one. */
+@Composable
+private fun Rehearing(state: WorkshopState, actions: WorkshopActions) {
+    var asking by remember { mutableStateOf(false) }
+    Glass(Modifier.fillMaxWidth(), accent = Ink.Teal) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (state.again > 0) {
+                Text("Ξανακούω ${Format.count(state.again, "συνομιλία", "συνομιλίες")}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                Text("Κάθε παλιό κείμενο μένει στη θέση του μέχρι να είναι έτοιμο το νέο.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
+                InkButton("Άφησέ τες όπως είναι", actions.enough, Modifier.padding(top = 6.dp), style = ButtonStyle.Quiet)
+            } else {
+                Text("Η παλιά ακοή έγραψε ${Format.count(state.dull, "συνομιλία", "συνομιλίες")}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                Text("Με τη νέα μπορώ να τις ξανακούσω και να τις γράψω σωστότερα.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
+                InkButton("Άκουσέ τες ξανά", { asking = true }, Modifier.padding(top = 6.dp), icon = Glyphs.Ear)
+            }
+        }
+    }
+    if (asking) {
+        InkSheet({ asking = false }) { close ->
+            SheetTitle(
+                "Να τις ακούσω από την αρχή;",
+                "Οι διορθώσεις που έκανες στα κείμενα θα αντικατασταθούν. Τα ονόματα των φωνών μένουν. Για πολλές ώρες ήχου άφησε το κινητό στον φορτιστή.",
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                InkButton("Άκυρο", { close {} }, Modifier.weight(1f), style = ButtonStyle.Quiet)
+                InkButton("Άκου", { close(actions.hearAgain) }, Modifier.weight(1f), icon = Glyphs.Ear)
             }
         }
     }

@@ -67,12 +67,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -231,7 +234,7 @@ fun DialogueScreen(model: DialogueModel, at: Long, back: (() -> Unit)?, onGone: 
 @Composable
 fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long?, actions: DialogueActions, place: ReadingPlace = remember { ReadingPlace() }) {
     val dialogue = view.dialogue
-    val ready = dialogue.state == DialogueState.Ready
+    val ready = dialogue.state.hasText
     val playing by remember { derivedStateOf { playback.value.playing } }
     val brain = LocalBrain.current
     val haptics = LocalHaptics.current
@@ -262,6 +265,9 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
         }
     }
     val density = LocalDensity.current
+    // The way back and the title come before the first line, and sometimes a piece of news.
+    val news = dialogue.state != DialogueState.Ready || view.error != null
+    val above = if (news) 3 else 2
     // A search or an answer leads to its line.
     var arrived by rememberSaveable { mutableStateOf(place.arrived) }
     LaunchedEffect(at, lines.isEmpty()) {
@@ -271,16 +277,16 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
         if (at < 0) return@LaunchedEffect
         val target = lines.indexOfLast { it.startMs <= at }.coerceAtLeast(0)
         delay(350)
-        list.animateScrollToItem(target + HEADER_ITEMS, -with(density) { 120.dp.roundToPx() })
+        list.animateScrollToItem(target + above, -with(density) { 120.dp.roundToPx() })
         actions.seek(lines[target].startMs)
     }
     // The page follows the voice, unless a finger is on it.
     LaunchedEffect(current, playing) {
         if (!playing || current < 0 || list.isScrollInProgress) return@LaunchedEffect
         if (current % 2 == 0) brain.spark(1)
-        val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == current + HEADER_ITEMS }
+        val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == current + above }
         val height = list.layoutInfo.viewportEndOffset - list.layoutInfo.viewportStartOffset
-        if (item == null) list.animateScrollToItem(current + HEADER_ITEMS, -height / 3) else if (item.offset + item.size > height * 0.72f || item.offset < height * 0.10f) list.animateScrollBy(item.offset - height * 0.33f, spring(1f, 60f))
+        if (item == null) list.animateScrollToItem(current + above, -height / 3) else if (item.offset + item.size > height * 0.72f || item.offset < height * 0.10f) list.animateScrollBy(item.offset - height * 0.33f, spring(1f, 60f))
     }
 
     // Once the title has left the screen, a small one takes its place, and the way back with it.
@@ -305,7 +311,16 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
                 }
             }
             item(key = "title") { Title(view, actions) { naming = it } }
-            if (!ready) item(key = "state") { Unfinished(view, actions) }
+            if (news) {
+                item(key = "state") {
+                    if (dialogue.state != DialogueState.Ready) Unfinished(view, actions) else Glass(Modifier.fillMaxWidth().widthIn(max = 720.dp), accent = Ink.Coral) {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Δεν κατάφερα να την ξανακούσω", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                            Text("${view.error} Κράτησα το κείμενο που είχα.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
+                        }
+                    }
+                }
+            }
             if (ready && lines.isEmpty()) {
                 item(key = "silence") {
                     Text(
@@ -358,7 +373,7 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
                 }
                 if (dialogue.audioFile != null) SheetAction(Glyphs.Import, "Αποθήκευση ήχου σε αρχείο", { close(actions.export) })
                 SheetAction(Glyphs.Edit, "Τίτλος και ημερομηνία", { close { renaming = true } })
-                if (dialogue.audioFile != null && dialogue.state != DialogueState.Waiting) {
+                if (dialogue.audioFile != null && (dialogue.state == DialogueState.Ready || dialogue.state == DialogueState.Failed)) {
                     SheetAction(Glyphs.Again, "Άκουσέ την ξανά", { close { again = true } }, "Για παράδειγμα με καλύτερο μοντέλο ακοής")
                 }
                 SheetAction(Glyphs.Trash, "Λήθη", { close { forgetting = true } }, "Διαγραφή της συνομιλίας", Ink.Coral)
@@ -371,7 +386,7 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
     }
     if (again) {
         InkSheet({ again = false }) { close ->
-            SheetTitle("Να την ακούσω από την αρχή;", "Οι διορθώσεις στο κείμενο και τα ονόματα των φωνών σε αυτή τη συνομιλία θα αντικατασταθούν.")
+            SheetTitle("Να την ακούσω από την αρχή;", "Οι διορθώσεις που έκανες στο κείμενο θα αντικατασταθούν. Τα ονόματα των φωνών μένουν.")
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 InkButton("Άκυρο", { close {} }, Modifier.weight(1f), style = ButtonStyle.Quiet)
                 InkButton("Άκου", { close(actions.listenAgain) }, Modifier.weight(1f), icon = Glyphs.Ear)
@@ -387,8 +402,6 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
     line?.let { chosen -> LineSheet(chosen, dialogue.speakers, { line = null }, actions) }
 }
 
-/** The way back and the title come before the first line. */
-private const val HEADER_ITEMS = 2
 private val PINNED = 52.dp
 
 @Composable
@@ -429,6 +442,9 @@ private fun Title(view: DialogueView, actions: DialogueActions, onName: (Int) ->
             if (dialogue.speakers.any { it.name == null }) {
                 Text("Άγγιξε μια φωνή για να της δώσεις όνομα. Θα τη θυμάμαι την επόμενη φορά.", style = MaterialTheme.typography.bodySmall, color = Ink.Faint)
             }
+            if (view.lines.any { it.doubtful.isNotEmpty() }) {
+                Text("Όσες λέξεις έχουν τελείες από κάτω δεν τις άκουσα καθαρά. Κράτα πατημένη μια φράση για να τη διορθώσεις.", style = MaterialTheme.typography.bodySmall, color = Ink.Faint)
+            }
         }
     }
 }
@@ -460,7 +476,8 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
                         val voices = progress?.voices ?: 0
                         Text(
                             when {
-                                progress?.stage == Stage.NeedsModel -> "Πρόσθεσε ένα μοντέλο Whisper στο Εργαστήριον"
+                                progress?.stage == Stage.NeedsModel -> "Πρόσθεσε ένα μοντέλο ακοής στο Εργαστήριον"
+                                view.dialogue.state == DialogueState.Again -> "Το κείμενο από κάτω είναι το παλιό. Θα το αλλάξω όταν τελειώσω."
                                 voices > 0 -> "Άκουσα ${Format.count(voices, "φωνή", "φωνές")}. Μπορείς να φύγεις από εδώ, συνεχίζω."
                                 else -> "Μπορείς να φύγεις από εδώ, συνεχίζω."
                             },
@@ -471,6 +488,7 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
                 if (progress != null && progress.stage != Stage.NeedsModel) AxonProgress(progress.overall, color = Ink.Teal, thickness = 5.dp)
             }
         }
+        if (view.dialogue.state == DialogueState.Again) return
         // Words appear while they are understood; the newest is at the top, where the eyes are.
         for (line in progress?.lines.orEmpty().takeLast(12).asReversed()) {
             androidx.compose.runtime.key(line.startMs) {
@@ -496,8 +514,14 @@ private fun Spoken(
             }
         }
         var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+        val written = remember(line) {
+            buildAnnotatedString {
+                append(line.text)
+                for (word in line.doubtful) addStyle(SpanStyle(Ink.Soft), word.first, word.last + 1)
+            }
+        }
         Text(
-            line.text, style = MaterialTheme.typography.bodyLarge, color = lerpColor(Color(0xFFD5D2EC), Color.White, lit), onTextLayout = { layout = it },
+            written, style = MaterialTheme.typography.bodyLarge, color = lerpColor(Color(0xFFD5D2EC), Color.White, lit), onTextLayout = { layout = it },
             modifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
@@ -519,14 +543,32 @@ private fun Spoken(
                 .padding(start = 39.dp, end = 8.dp, top = 5.dp, bottom = 5.dp)
                 .drawWithContent {
                     drawContent()
-                    // Words already spoken take the colour of the voice.
                     val text = layout ?: return@drawWithContent
+                    for (word in line.doubtful) drawDots(text, word)
+                    // Words already spoken take the colour of the voice.
                     if (!active) return@drawWithContent
-                    val t = (playback.value.positionMs - line.startMs) / (line.endMs - line.startMs).coerceAtLeast(1).toFloat()
-                    val end = (t * line.text.length).toInt().coerceIn(0, line.text.length)
+                    val end = line.saidUntil(playback.value.positionMs)
                     if (end > 0) clipPath(text.getPathForRange(0, end)) { drawText(text, lerpColor(color, Color.White, 0.30f)) }
                 },
         )
+    }
+}
+
+/** Dots under a word that was not heard clearly. */
+private fun DrawScope.drawDots(text: TextLayoutResult, word: IntRange) {
+    if (word.last >= text.layoutInput.text.length) return // the line has just been corrected
+    val from = text.getLineForOffset(word.first)
+    val to = text.getLineForOffset(word.last)
+    for (row in from..to) {
+        val left = if (row == from) text.getBoundingBox(word.first).left else text.getLineLeft(row)
+        val right = if (row == to) text.getBoundingBox(word.last).right else text.getLineRight(row)
+        val y = text.getLineBaseline(row) + 5.dp.toPx()
+        val gap = 4.4.dp.toPx()
+        var x = left + 1.dp.toPx()
+        while (x < right) {
+            drawCircle(Ink.Coral, 0.95.dp.toPx(), Offset(x, y), 0.9f)
+            x += gap
+        }
     }
 }
 

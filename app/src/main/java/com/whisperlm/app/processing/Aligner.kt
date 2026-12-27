@@ -1,6 +1,7 @@
 package com.whisperlm.app.processing
 
 import com.whisperlm.app.data.ProcessedLine
+import com.whisperlm.app.domain.WordMark
 import com.whisperlm.app.ml.speaker.Turn
 import com.whisperlm.app.ml.whisper.TranscriptSegment
 import com.whisperlm.app.ml.whisper.Word
@@ -22,29 +23,53 @@ object Aligner {
         val segmentStarts = segments.mapNotNullTo(HashSet()) { s -> s.words.firstOrNull { it.text.isNotBlank() } }
 
         val lines = ArrayList<ProcessedLine>()
-        val text = StringBuilder()
+        var length = 0
         var first = 0
         fun close(until: Int) {
-            val clean = text.toString().trim()
-            if (clean.isNotEmpty()) lines += ProcessedLine(owner[first], words[first].startMs, max(words[until].endMs, words[first].startMs), clean)
-            text.clear()
+            lines += write(owner[first], words.subList(first, until + 1))
+            length = 0
         }
         for (i in words.indices) {
             if (i > first) {
                 val pause = words[i].startMs - words[i - 1].endMs
                 val sentenceEnd = words[i - 1].text.trimEnd().lastOrNull() in SENTENCE_END
-                val longEnough = text.length > 60
-                if (owner[i] != owner[first] || pause > 2_500 || (sentenceEnd && (pause > 900 || text.length > 200)) ||
-                    (text.length > 320 && words[i] in segmentStarts) || (longEnough && sentenceEnd && words[i] in segmentStarts)
+                val longEnough = length > 60
+                if (owner[i] != owner[first] || pause > 2_500 || (sentenceEnd && (pause > 900 || length > 200)) ||
+                    (length > 320 && words[i] in segmentStarts) || (longEnough && sentenceEnd && words[i] in segmentStarts)
                 ) {
                     close(i - 1)
                     first = i
                 }
             }
-            text.append(words[i].text)
+            length += words[i].text.length
         }
         close(words.lastIndex)
         return lines
+    }
+
+    /** One line, with exactly one mark for every word in it. */
+    private fun write(speaker: Int, words: List<Word>): ProcessedLine {
+        val start = words.first().startMs
+        val text = StringBuilder()
+        val marks = ArrayList<WordMark>()
+        var inside = false
+        for (word in words) {
+            // Usually a word brings its own space. Without one it is the rest of the word before.
+            if (inside && !word.text[0].isWhitespace()) marks[marks.lastIndex] = marks.last().let { it.copy(confidence = min(it.confidence, word.confidence)) }
+            for (c in word.text) {
+                if (c.isWhitespace()) {
+                    inside = false
+                } else {
+                    if (!inside) {
+                        if (text.isNotEmpty()) text.append(' ')
+                        marks += WordMark((word.startMs - start).toInt().coerceAtLeast(0), word.confidence)
+                        inside = true
+                    }
+                    text.append(c)
+                }
+            }
+        }
+        return ProcessedLine(speaker, start, max(words.last().endMs, start), text.toString(), marks)
     }
 
     /**

@@ -45,7 +45,10 @@ private class Part(val name: String, val does: String, val licence: String, val 
 private const val APACHE = "apache-2.0.txt"
 private val PARTS = listOf(
     Part("llama.cpp · ggml", "Ο νους: τρέχει το μοντέλο συνομιλίας", "MIT", "llama.cpp.txt"),
-    Part("whisper.cpp", "Η ακοή: γράφει όσα ακούγονται", "MIT", "whisper.cpp.txt"),
+    Part("transcribe.cpp", "Η ακοή: μου έδειξε πώς διαβάζεται το Cohere Transcribe 2", "MIT", "transcribe.cpp.txt"),
+    Part("whisper.cpp", "Η ακοή με τα μοντέλα Whisper", "MIT", "whisper.cpp.txt"),
+    Part("elspell", "Το ελληνικό λεξικό: 827 χιλιάδες λέξεις και μορφές τους", "MPL 1.1", "elspell.txt"),
+    Part("FrequencyWords", "Λέξεις της καθομιλουμένης, από υποτίτλους ταινιών", "CC BY-SA 4.0", "frequencywords.txt"),
     Part("Silero VAD", "Βρίσκει πού υπάρχει ομιλία", "MIT", "silero-vad.txt"),
     Part("pyannote segmentation 3.0", "Βρίσκει πότε αλλάζει η φωνή", "MIT", "pyannote.txt"),
     Part("WeSpeaker CAM++", "Αναγνωρίζει ποιος μιλά. Έμαθε από το VoxCeleb (CC BY 4.0).", "Apache 2.0", APACHE),

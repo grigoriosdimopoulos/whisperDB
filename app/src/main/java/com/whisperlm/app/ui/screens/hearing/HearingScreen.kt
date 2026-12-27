@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.whisperlm.app.ml.models.Ear
 import com.whisperlm.app.processing.ImportState
 import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.RecordingState
@@ -105,6 +106,7 @@ class HearingActions(
     val dismissError: () -> Unit = {},
     val open: (Long) -> Unit = {},
     val openWorkshop: () -> Unit = {},
+    val keepEar: () -> Unit = {},
 )
 
 @Composable
@@ -140,11 +142,12 @@ fun HearingScreen(model: HearingModel, open: (Long) -> Unit, openWorkshop: () ->
             dismissError = model::dismissError,
             open = open,
             openWorkshop = openWorkshop,
+            keepEar = model::keepEar,
         )
     }
     HearingContent(
         model.recording.collectAsStateWithLifecycle().value, model.importing.collectAsStateWithLifecycle().value,
-        model.forming.collectAsStateWithLifecycle().value, model.hasSpeechModel.collectAsStateWithLifecycle().value, actions,
+        model.forming.collectAsStateWithLifecycle().value, model.ear.collectAsStateWithLifecycle().value, actions,
     )
     if (refused) MicrophoneSheet({ refused = false }, context)
 }
@@ -152,7 +155,7 @@ fun HearingScreen(model: HearingModel, open: (Long) -> Unit, openWorkshop: () ->
 fun Context.mayHear(): Boolean = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-fun HearingContent(recording: RecordingState, importing: ImportState?, forming: List<Forming>, hasSpeechModel: Boolean?, actions: HearingActions) {
+fun HearingContent(recording: RecordingState, importing: ImportState?, forming: List<Forming>, ear: Ear?, actions: HearingActions) {
     val active = recording as? RecordingState.Active
     val heard = lastOf(active)
     val hearing = active != null && !active.paused && !active.cutOff
@@ -266,10 +269,15 @@ fun HearingContent(recording: RecordingState, importing: ImportState?, forming: 
                     }
                 }
             }
-            Appearing(hasSpeechModel == false) {
+            Appearing(ear == Ear.None) {
                 Notice(
                     Glyphs.Ear, "Για να γράφω όσα ακούω χρειάζομαι ένα μοντέλο ακοής. Μέχρι τότε κρατάω τον ήχο.", Ink.Violet, actions.openWorkshop,
                 ) { Icon(Glyphs.Next, null, Modifier.padding(end = 14.dp).size(18.dp), tint = Ink.Faint) }
+            }
+            Appearing(ear == Ear.Dull && active == null) {
+                Notice(
+                    Glyphs.Ear, "Υπάρχει πολύ καλύτερη ακοή για τα ελληνικά: καταλαβαίνει και όποιον μιλάει από μακριά. Άγγιξε εδώ για να μου τη δώσεις.", Ink.Teal, actions.openWorkshop,
+                ) { GlyphButton(Glyphs.Close, "Όχι τώρα", actions.keepEar, tint = Ink.Faint) }
             }
             if (active == null) for (item in forming.take(3)) FormingCard(item) { actions.open(item.dialogue.id) }
         }

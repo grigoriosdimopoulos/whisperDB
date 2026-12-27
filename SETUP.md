@@ -22,14 +22,15 @@
 
 | Μοντέλο | Μέγεθος | Για ποιον |
 |---|---|---|
-| [Whisper Large v3 Turbo](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) | 574 MB | Τα καλύτερα ελληνικά, για δυνατά κινητά |
-| [Whisper Small](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin) | 190 MB | Πιο γρήγορο, με μερικά λάθη περισσότερα |
+| [Cohere Transcribe 2](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/cohere-transcribe-2.0-Q4_K_M.gguf) | 1,4 GB | Τα καλύτερα ελληνικά, και από μακριά. Για δυνατά κινητά με 8 GB μνήμη ή περισσότερη |
+| [Cohere Transcribe 2 Nano](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q4_K_M.gguf) | 335 MB | Πιο γρήγορο και ελαφρύ, με τα διπλάσια λάθη |
+| [Whisper Large v3 Turbo](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) | 574 MB | Μόνο για γλώσσες που δεν ξέρουν τα άλλα δύο |
 | [Gemma 3 · 1B](https://huggingface.co/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf) | 720 MB | Ο πιο γρήγορος νους που ξέρει καλά ελληνικά. Ξεκίνα από αυτόν |
 | [Gemma 4 · E2B](https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf) | 2,6 GB | Πιο έξυπνος, γράφει πιο αργά. Θέλει 8 GB μνήμη ή περισσότερη |
 
 Δουλεύει και κάθε άλλο μοντέλο ομιλίας του whisper.cpp (`.bin`) ή γλωσσικό μοντέλο `.gguf`. Τα μικρά
-παλιά μοντέλα, όπως το TinyLlama, δεν ξέρουν ελληνικά. Τα μοντέλα που ξεχωρίζουν τις φωνές είναι ήδη
-μέσα στην εφαρμογή.
+παλιά μοντέλα, όπως το TinyLlama, δεν ξέρουν ελληνικά. Τα μοντέλα που ξεχωρίζουν τις φωνές και το
+ελληνικό λεξικό είναι ήδη μέσα στην εφαρμογή.
 
 ## Οι χώροι της
 
@@ -63,7 +64,8 @@ scripts/fetch-deps.sh                     # llama.cpp, whisper.cpp και τα �
 
 | Φάκελος | Τι έχει |
 |---|---|
-| `app/src/main/cpp` | Η μηχανή: llama.cpp και whisper.cpp πάνω σε ένα κοινό ggml |
+| `app/src/main/cpp` | Η μηχανή: llama.cpp, whisper.cpp και το Cohere Transcribe 2 πάνω σε ένα κοινό ggml |
+| `app/src/main/assets/lexicon` | Οι ελληνικές λέξεις που υπάρχουν, από το `scripts/build-lexicon.py` |
 | `app/src/main/java/…/ml` | Γλωσσικό μοντέλο, ομιλία, φωνές, δοκιμή GPU |
 | `…/memory` | Πώς βρίσκονται οι σχετικές στιγμές για κάθε ερώτηση |
 | `…/processing` | Ηχογράφηση, εισαγωγή αρχείων και η σειρά επεξεργασίας |

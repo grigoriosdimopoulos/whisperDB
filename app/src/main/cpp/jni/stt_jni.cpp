@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "../core/log.h"
 #include "../core/stt.h"
 #include "jni_util.h"
@@ -22,6 +24,20 @@ jlongArray spans_to_array(JNIEnv * env, const std::vector<Span> & spans) {
     }
     jlongArray out = env->NewLongArray((jsize) flat.size());
     env->SetLongArrayRegion(out, 0, (jsize) flat.size(), flat.data());
+    return out;
+}
+
+// Lists of texts travel with the unit separator between them: it is never part of speech or of a path.
+std::vector<std::string> to_list(const std::string & text) {
+    std::vector<std::string> out;
+    size_t begin = 0;
+    while (begin < text.size()) {
+        const size_t end = std::min(text.find('\x1f', begin), text.size());
+        if (end > begin) {
+            out.push_back(text.substr(begin, end - begin));
+        }
+        begin = end + 1;
+    }
     return out;
 }
 
@@ -57,19 +73,18 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeMultilingual(JNIEnv *, jcl
 // Returns the detected language, "" when it was cancelled, null on failure.
 JNIEXPORT jbyteArray JNICALL
 Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, jclass, jbyteArray audio, jbyteArray vad,
-                                                                  jbyteArray language, jbyteArray initial_prompt,
-                                                                  jboolean translate, jint threads, jobject listener) {
+                                                                  jbyteArray lexicon, jbyteArray language,
+                                                                  jbyteArray names, jobject listener) {
     SttConfig config;
     config.audio_path = to_string(env, audio);
     config.vad_model_path = to_string(env, vad);
     config.language = to_string(env, language);
-    config.initial_prompt = to_string(env, initial_prompt);
-    config.translate = translate;
-    config.threads = threads;
+    config.lexicon_paths = to_list(to_string(env, lexicon));
+    config.names = to_list(to_string(env, names));
 
     jclass cls = env->GetObjectClass(listener);
     jmethodID on_progress = env->GetMethodID(cls, "onProgress", "(F)V");
-    jmethodID on_segment = env->GetMethodID(cls, "onSegment", "(JJFF[B[J)V");
+    jmethodID on_segment = env->GetMethodID(cls, "onSegment", "(JJFF[B[J[F)V");
     jmethodID on_speech = env->GetMethodID(cls, "onSpeech", "([J)V");
 
     SttSink sink;
@@ -100,21 +115,26 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
         }
         std::string text;
         std::vector<jlong> times;
+        std::vector<jfloat> sure;
         for (const Word & w : seg.words) {
             if (!text.empty()) {
-                text += '\x1f';  // unit separator: never part of speech
+                text += '\x1f';
             }
             text += w.text;
             times.push_back(w.t0_ms);
             times.push_back(w.t1_ms);
+            sure.push_back(w.confidence);
         }
         jbyteArray bytes = to_bytes(env, text);
         jlongArray array = env->NewLongArray((jsize) times.size());
         env->SetLongArrayRegion(array, 0, (jsize) times.size(), times.data());
+        jfloatArray certain = env->NewFloatArray((jsize) sure.size());
+        env->SetFloatArrayRegion(certain, 0, (jsize) sure.size(), sure.data());
         env->CallVoidMethod(listener, on_segment, (jlong) seg.t0_ms, (jlong) seg.t1_ms, (jfloat) seg.no_speech,
-                            (jfloat) seg.confidence, bytes, array);
+                            (jfloat) seg.confidence, bytes, array, certain);
         env->DeleteLocalRef(bytes);
         env->DeleteLocalRef(array);
+        env->DeleteLocalRef(certain);
         failed();
     };
 

@@ -126,10 +126,25 @@ interface DialogueDao {
     @Query("UPDATE dialogues SET title = :title, recorded_at = :recordedAt WHERE id = :id")
     suspend fun updateDetails(id: Long, title: String, recordedAt: Long)
 
-    @Query("UPDATE dialogues SET state = :state, language = :language WHERE id = :id")
-    suspend fun updateState(id: Long, state: Int, language: String)
+    /** What was written down before stays when a second hearing fails. */
+    @Query("UPDATE dialogues SET state = CASE state WHEN 3 THEN 1 ELSE 2 END WHERE id = :id")
+    suspend fun markFailed(id: Long)
 
-    @Query("SELECT id FROM dialogues WHERE state = 0 AND audio_file IS NOT NULL ORDER BY id")
+    /** To be listened to again. Those that have no text yet simply wait. */
+    @Query("UPDATE dialogues SET state = CASE WHEN EXISTS (SELECT 1 FROM segments WHERE dialogue_id = dialogues.id) THEN 3 ELSE 0 END WHERE id IN (:ids)")
+    suspend fun hearAgain(ids: List<Long>)
+
+    @Query("SELECT id FROM dialogues WHERE state = 3")
+    suspend fun toHearAgain(): List<Long>
+
+    @Query("UPDATE dialogues SET state = 1 WHERE state = 3")
+    suspend fun leaveAsTheyAre()
+
+    @Query("UPDATE dialogues SET state = 1, language = :language, ear = :ear WHERE id = :id")
+    suspend fun markReady(id: Long, language: String, ear: String)
+
+    /** What nobody has listened to yet comes first. */
+    @Query("SELECT id FROM dialogues WHERE state IN (0, 3) AND audio_file IS NOT NULL ORDER BY state, id")
     suspend fun waitingIds(): List<Long>
 
     @Query("DELETE FROM dialogues WHERE id = :id")
@@ -180,7 +195,10 @@ interface DialogueDao {
     @Query("SELECT * FROM segments WHERE id = :id")
     suspend fun segment(id: Long): SegmentEntity?
 
-    @Query("UPDATE segments SET text = :text WHERE id = :id")
+    @Query("SELECT * FROM segments WHERE dialogue_id = :dialogueId ORDER BY start_ms, id")
+    suspend fun segments(dialogueId: Long): List<SegmentEntity>
+
+    @Query("UPDATE segments SET text = :text, words = '' WHERE id = :id")
     suspend fun updateSegmentText(id: Long, text: String)
 
     @Query("UPDATE segments SET speaker = :speaker WHERE id = :id")
@@ -197,7 +215,7 @@ interface DialogueDao {
         JOIN dialogues d ON d.id = g.dialogue_id
         LEFT JOIN speakers s ON s.dialogue_id = g.dialogue_id AND s.speaker = g.speaker
         LEFT JOIN persons p ON p.id = s.person_id
-        WHERE d.state = 1
+        WHERE d.state IN (1, 3)
         ORDER BY d.recorded_at, g.dialogue_id, g.start_ms, g.id
         """,
     )

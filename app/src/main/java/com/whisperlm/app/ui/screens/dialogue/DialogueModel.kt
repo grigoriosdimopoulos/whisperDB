@@ -129,7 +129,7 @@ class DialogueModel @AssistedInject constructor(
 
     fun listenAgain() {
         player.pause()
-        viewModelScope.launch { processor.again(id) }
+        viewModelScope.launch { processor.again(listOf(id)) }
     }
 
     fun summarize() {

@@ -40,6 +40,8 @@ data class Settings(
     val brain: BrainQuality = BrainQuality.Full,
     val haptics: Boolean = true,
     val gpu: GpuMode = GpuMode.Auto,
+    /** Does not want to be told that there is a better hearing model. */
+    val contentEar: Boolean = false,
 )
 
 @Singleton
@@ -54,6 +56,7 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
     suspend fun setBrain(value: BrainQuality) = write { it[BRAIN] = value.name }
     suspend fun setHaptics(value: Boolean) = write { it[HAPTICS] = value }
     suspend fun setGpu(value: GpuMode) = write { it[GPU] = value.name }
+    suspend fun setContentEar(value: Boolean) = write { it[CONTENT_EAR] = value }
     suspend fun setWhisperModel(name: String?) = write { if (name == null) it.remove(WHISPER) else it[WHISPER] = name }
     suspend fun setChatModel(name: String?) = write { if (name == null) it.remove(CHAT) else it[CHAT] = name }
 
@@ -79,6 +82,7 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         brain = p[BRAIN]?.let { name -> BrainQuality.entries.find { it.name == name } } ?: BrainQuality.Full,
         haptics = p[HAPTICS] ?: true,
         gpu = p[GPU]?.let { name -> GpuMode.entries.find { it.name == name } } ?: GpuMode.Auto,
+        contentEar = p[CONTENT_EAR] ?: false,
     )
 
     private suspend fun write(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
@@ -97,5 +101,6 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         val HAPTICS = booleanPreferencesKey("haptics")
         val GPU = stringPreferencesKey("gpu")
         val GPU_IN_USE = stringPreferencesKey("gpu_in_use")
+        val CONTENT_EAR = booleanPreferencesKey("content_ear")
     }
 }

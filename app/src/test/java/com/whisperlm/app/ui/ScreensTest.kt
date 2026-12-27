@@ -22,7 +22,10 @@ import com.whisperlm.app.memory.Thinking
 import com.whisperlm.app.ml.llm.LlmState
 import com.whisperlm.app.ml.llm.LoadedModel
 import com.whisperlm.app.ml.llm.Tuning
+import com.whisperlm.app.ml.models.Ear
+import com.whisperlm.app.ml.models.ModelFile
 import com.whisperlm.app.ml.models.ModelImport
+import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.processing.LearningState
 import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.RecordingState
@@ -125,17 +128,19 @@ class ScreensTest {
     }
 
     @Test fun hearingRest() = shot("hearing-rest", Tab.Hearing) {
-        HearingContent(RecordingState.Idle, null, listOf(Forming(Sample.dialogues[1], Progress(Stage.Words, 0.45f, voices = 2))), true, HearingActions())
+        HearingContent(RecordingState.Idle, null, listOf(Forming(Sample.dialogues[1], Progress(Stage.Words, 0.45f, voices = 2))), Ear.Sharp, HearingActions())
     }
 
-    @Test fun hearingFirst() = shot("hearing-first", Tab.Hearing) { HearingContent(RecordingState.Idle, null, emptyList(), false, HearingActions()) }
+    @Test fun hearingFirst() = shot("hearing-first", Tab.Hearing) { HearingContent(RecordingState.Idle, null, emptyList(), Ear.None, HearingActions()) }
 
-    @Test fun hearingActive() = shot("hearing-active", Tab.Hearing) { HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), true, HearingActions()) }
+    @Test fun hearingDull() = shot("hearing-dull", Tab.Hearing) { HearingContent(RecordingState.Idle, null, emptyList(), Ear.Dull, HearingActions()) }
 
-    @Test fun hearingPaused() = shot("hearing-paused", Tab.Hearing) { HearingContent(RecordingState.Active(754_000, 0f, paused = true), null, emptyList(), true, HearingActions()) }
+    @Test fun hearingActive() = shot("hearing-active", Tab.Hearing) { HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), Ear.Sharp, HearingActions()) }
+
+    @Test fun hearingPaused() = shot("hearing-paused", Tab.Hearing) { HearingContent(RecordingState.Active(754_000, 0f, paused = true), null, emptyList(), Ear.Sharp, HearingActions()) }
 
     @Test fun hearingCutOff() = shot("hearing-cut-off", Tab.Hearing) {
-        HearingContent(RecordingState.Active(754_000, 0f, paused = false, cutOff = true), null, emptyList(), true, HearingActions())
+        HearingContent(RecordingState.Active(754_000, 0f, paused = false, cutOff = true), null, emptyList(), Ear.Sharp, HearingActions())
     }
 
     @Test fun dialogues() = shot("dialogues", Tab.Dialogues) {
@@ -151,6 +156,15 @@ class ScreensTest {
     @Test fun dialogue() = shot("dialogue", dim = 0.6f) {
         DialogueContent(
             DialogueView(Sample.dialogues[0], Sample.lines, known = Sample.people), mutableStateOf(PlaybackState(File("a"), true, 22_500, 1_504_000)), -1, DialogueActions(),
+        )
+    }
+
+    /** It has a text, and is being listened to with a better model. */
+    @Test fun dialogueAgain() = shot("dialogue-again", dim = 0.6f) {
+        val lines = Sample.lines.take(2).map { ProcessedLine(it.speaker, it.startMs, it.endMs, it.text) }
+        DialogueContent(
+            DialogueView(Sample.dialogues[0].copy(state = DialogueState.Again), Sample.lines, Progress(Stage.Words, 0.35f, lines, 3), known = Sample.people),
+            mutableStateOf(PlaybackState(File("a"), false, 0, 1_504_000)), null, DialogueActions(),
         )
     }
 
@@ -189,6 +203,14 @@ class ScreensTest {
         WorkshopContent(WorkshopState(emptyList(), ModelImport(0.42f), Settings(language = "")), ModelActions(), WorkshopActions())
     }
 
+    private val whisper = Sample.models.map { if (it.kind == ModelKind.Speech) ModelFile(it.kind, Sample.sized("ggml-large-v3-turbo-q5_0.bin", 574_041_195), true) else it }
+
+    @Test fun workshopDull() = shot("workshop-dull") { WorkshopContent(workshop.copy(models = whisper), ModelActions(), WorkshopActions()) }
+
+    @Test fun workshopRehearing() = shot("workshop-rehearing") { WorkshopContent(workshop.copy(importing = ModelImport(1f, arrived = true), dull = 14), ModelActions(), WorkshopActions()) }
+
+    @Test fun workshopHearingAgain() = shot("workshop-hearing-again") { WorkshopContent(workshop.copy(again = 9), ModelActions(), WorkshopActions()) }
+
     @Test fun workshopPoorGreek() = shot("workshop-poor-greek") {
         WorkshopContent(workshop.copy(engine = LlmState.Ready(loaded.copy(piecesPerGreekLetter = 1.27f))), ModelActions(), WorkshopActions())
     }
@@ -220,15 +242,15 @@ class ScreensTest {
     @Test @Config(qualifiers = "w700dp-h823dp-420dpi") fun wideOracle() = shot("wide-oracle", Tab.Oracle, true) { OracleContent(answered, OracleActions()) }
     @Test @Config(qualifiers = "w700dp-h823dp-420dpi") fun widePeople() = shot("wide-people", Tab.People, true) { PeopleContent(circle, PeopleActions()) }
     @Test @Config(qualifiers = "w360dp-h700dp-420dpi") fun shortHearing() = shot("short-hearing", Tab.Hearing) {
-        HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), true, HearingActions())
+        HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), Ear.Sharp, HearingActions())
     }
 
     @Test @Config(qualifiers = "w360dp-h700dp-420dpi") fun shortHearingRest() = shot("short-hearing-rest", Tab.Hearing) {
-        HearingContent(RecordingState.Idle, null, listOf(Forming(Sample.dialogues[1], Progress(Stage.Words, 0.45f, voices = 2))), true, HearingActions())
+        HearingContent(RecordingState.Idle, null, listOf(Forming(Sample.dialogues[1], Progress(Stage.Words, 0.45f, voices = 2))), Ear.Sharp, HearingActions())
     }
 
     @Test @Config(qualifiers = "w700dp-h823dp-420dpi") fun wideHearing() = shot("wide-hearing", Tab.Hearing, true) {
-        HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), true, HearingActions())
+        HearingContent(RecordingState.Active(754_000, 0.7f, false), null, emptyList(), Ear.Sharp, HearingActions())
     }
     @Test @Config(qualifiers = "w700dp-h823dp-420dpi") fun wideWorkshop() = shot("wide-workshop", null, true) { WorkshopContent(workshop, ModelActions(), WorkshopActions()) }
 }

@@ -12,6 +12,7 @@ import com.whisperlm.app.core.database.VoiceSampleEntity
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.domain.Line
+import com.whisperlm.app.domain.WordMark
 import com.whisperlm.app.memory.MemoryLine
 import com.whisperlm.app.ml.speaker.VoicePrint
 import java.io.File
@@ -24,9 +25,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
-/** What was found out about a recording. */
-class ProcessedDialogue(val language: String, val lines: List<ProcessedLine>, val voices: List<ProcessedVoice>)
-class ProcessedLine(val speaker: Int, val startMs: Long, val endMs: Long, val text: String)
+/** What was found out about a recording, and the file name of the model that listened. */
+class ProcessedDialogue(val language: String, val lines: List<ProcessedLine>, val voices: List<ProcessedVoice>, val ear: String = "")
+class ProcessedLine(val speaker: Int, val startMs: Long, val endMs: Long, val text: String, val words: List<WordMark> = emptyList())
 class ProcessedVoice(val index: Int, val print: VoicePrint?, val speechMs: Long, val personId: Long?)
 
 @Singleton
@@ -62,21 +63,50 @@ class DialogueRepository @Inject constructor(private val database: MnemeDatabase
         DialogueEntity(title = title, audioFile = audio.name, recordedAt = recordedAt, durationMs = durationMs, waveform = waveform),
     )
 
-    /** Replaces everything known about what was said, in one step: readers never see half of it. */
+    /**
+     * Replaces everything known about what was said, in one step: readers never see half
+     * of it. Names that somebody gave to the voices stay with them.
+     */
     suspend fun saveResult(id: Long, result: ProcessedDialogue) = database.withTransaction {
         if (dao.get(id) == null) return@withTransaction // deleted while we were listening
+        val names = namesBefore(id, result.lines)
         dao.deleteSegments(id)
         dao.deleteSpeakers(id)
-        dao.insertSpeakers(result.voices.map { SpeakerEntity(id, it.index, it.personId, it.speechMs, it.print?.vector?.toBytes()) })
+        dao.insertSpeakers(result.voices.map { SpeakerEntity(id, it.index, names[it.index] ?: it.personId?.takeIf { p -> p !in names.values }, it.speechMs, it.print?.vector?.toBytes()) })
         dao.insertSegments(
-            result.lines.map { SegmentEntity(dialogueId = id, speaker = it.speaker, startMs = it.startMs, endMs = it.endMs, text = it.text) },
+            result.lines.map { SegmentEntity(dialogueId = id, speaker = it.speaker, startMs = it.startMs, endMs = it.endMs, text = it.text, words = it.words.encoded()) },
         )
-        dao.updateState(id, DialogueEntity.STATE_READY, result.language)
+        dao.markReady(id, result.language, result.ear)
     }
 
-    suspend fun markFailed(id: Long) = dao.updateState(id, DialogueEntity.STATE_FAILED, "")
+    /** Whose voice each of the new voices was the last time this recording was listened to: the one that spoke at the same moments. */
+    private suspend fun namesBefore(id: Long, lines: List<ProcessedLine>): Map<Int, Long> {
+        class Match(val voice: Int, val person: Long, val ms: Long)
 
-    suspend fun markWaiting(id: Long) = dao.updateState(id, DialogueEntity.STATE_WAITING, "")
+        val named = dao.speakers(id).mapNotNull { s -> s.personId?.let { s.speaker to it } }.toMap()
+        if (named.isEmpty()) return emptyMap()
+        val before = dao.segments(id)
+        val matches = lines.groupBy { it.speaker }.mapNotNull { (voice, own) ->
+            val shared = HashMap<Int, Long>()
+            for (line in own) {
+                for (old in before) shared.merge(old.speaker, maxOf(0L, minOf(line.endMs, old.endMs) - maxOf(line.startMs, old.startMs)), Long::plus)
+            }
+            val best = shared.maxByOrNull { it.value } ?: return@mapNotNull null
+            // A voice from further away may not have been noticed at all the last time.
+            val enough = best.value > 0 && best.value * 2 >= shared.values.sum() && best.value * 4 >= own.sumOf { it.endMs - it.startMs }
+            named[best.key]?.takeIf { enough }?.let { Match(voice, it, best.value) }
+        }
+        // Nobody speaks with two voices.
+        return matches.sortedByDescending { it.ms }.distinctBy { it.person }.associate { it.voice to it.person }
+    }
+
+    suspend fun markFailed(id: Long) = dao.markFailed(id)
+
+    /** Recordings to be listened to again. What is known about them stays until then. */
+    suspend fun hearAgain(ids: List<Long>) = database.withTransaction { ids.chunked(500).forEach { dao.hearAgain(it) } }
+
+    /** Forgets that some recordings were to be listened to again, and says which. */
+    suspend fun leaveAsTheyAre(): Set<Long> = database.withTransaction { dao.toHearAgain().toSet().also { dao.leaveAsTheyAre() } }
 
     suspend fun rename(id: Long, title: String, recordedAt: Long) = dao.updateDetails(id, title.trim(), recordedAt)
 

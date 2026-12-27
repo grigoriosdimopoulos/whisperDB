@@ -10,14 +10,21 @@ data class Recommended(val kind: ModelKind, val title: String, val size: String,
     companion object {
         private const val HF = "https://huggingface.co"
 
+        /** What the two first hearing models understand; "" means that they find out by themselves. */
+        val SHARP_LANGUAGES = setOf("", "el", "en", "ar", "de", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")
+
         val all: List<Recommended> = listOf(
             Recommended(
-                ModelKind.Speech, "Whisper Large v3 Turbo", "574 MB", "Τα καλύτερα ελληνικά. Για νεότερα, δυνατά κινητά.",
-                "$HF/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+                ModelKind.Speech, "Cohere Transcribe 2", "1,4 GB", "Τα καλύτερα ελληνικά, και από μακριά. Για δυνατά κινητά με 8 GB μνήμη ή περισσότερη.",
+                "$HF/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/cohere-transcribe-2.0-Q4_K_M.gguf",
             ),
             Recommended(
-                ModelKind.Speech, "Whisper Small", "190 MB", "Πολύ πιο γρήγορο, με μερικά λάθη περισσότερα.",
-                "$HF/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+                ModelKind.Speech, "Cohere Transcribe 2 Nano", "335 MB", "Πιο γρήγορο και ελαφρύ, με τα διπλάσια λάθη.",
+                "$HF/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+            ),
+            Recommended(
+                ModelKind.Speech, "Whisper Large v3 Turbo", "574 MB", "Μόνο για γλώσσες που δεν ξέρουν τα άλλα δύο, όπως αλβανικά, ρωσικά και τουρκικά.",
+                "$HF/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
             ),
             Recommended(
                 ModelKind.Chat, "Gemma 3 · 1B", "720 MB", "Ο πιο γρήγορος νους που ξέρει καλά ελληνικά. Ξεκίνα από αυτόν.",

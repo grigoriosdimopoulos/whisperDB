@@ -92,28 +92,38 @@ private fun openInBrowser(context: Context, model: Recommended, messages: Messag
     }
 }
 
-/** One sense of the app: the models it has, the one in use, and how to get another. */
+/**
+ * One sense of the app: the models it has, the one in use, and how to get another.
+ *
+ * @param dull there is something much better than the one in use, which is worth saying
+ */
 @Composable
-fun ModelSection(kind: ModelKind, models: List<ModelFile>, busy: Boolean, actions: ModelActions) {
+fun ModelSection(kind: ModelKind, models: List<ModelFile>, busy: Boolean, actions: ModelActions, dull: Boolean = false) {
     val own = models.filter { it.kind == kind }
     val color = if (kind == ModelKind.Speech) Ink.Teal else Ink.Gold
     var forget by remember { mutableStateOf<ModelFile?>(null) }
     var open by rememberSaveable { mutableStateOf(false) }
     // After a visit to the browser the next step lights up.
     var visited by rememberSaveable { mutableStateOf(false) }
-    val showAll = open || own.isEmpty()
+    val showAll = open || own.isEmpty() || dull
 
     Glass(Modifier.fillMaxWidth(), accent = if (own.any { it.active }) color else Color.White) {
         Column(Modifier.padding(vertical = 8.dp).animateContentSize(spring(0.9f, 400f))) {
             for (model in own) ModelRow(model, color, { actions.activate(model) }, { forget = model })
             if (own.isEmpty()) {
                 Text(
-                    if (kind == ModelKind.Speech) "Δεν έχω ακόμα ακοή. Χρειάζομαι ένα μοντέλο Whisper για να γράφω όσα ακούω." else "Δεν έχω ακόμα νου. Χρειάζομαι ένα μοντέλο συνομιλίας (αρχείο .gguf) για να απαντώ.",
+                    if (kind == ModelKind.Speech) "Δεν έχω ακόμα ακοή. Χρειάζομαι ένα μοντέλο ακοής για να γράφω όσα ακούω." else "Δεν έχω ακόμα νου. Χρειάζομαι ένα μοντέλο συνομιλίας (αρχείο .gguf) για να απαντώ.",
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = Ink.Text,
                 )
             }
             AnimatedVisibility(showAll, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                 Column {
+                    if (dull) {
+                        Text(
+                            "Αυτό το μοντέλο χάνει λόγια που λέγονται από μακριά και γράφει λέξεις που δεν υπάρχουν. Το Cohere Transcribe 2 ακούει πολύ καλύτερα, και ψάχνει κάθε λέξη στο λεξικό.",
+                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = Ink.Text,
+                        )
+                    }
                     Step(1, "Κατέβασε ένα με τον περιηγητή", color)
                     for (option in Recommended.of(kind)) {
                         if (own.any { it.name == option.fileName }) continue
@@ -136,11 +146,11 @@ fun ModelSection(kind: ModelKind, models: List<ModelFile>, busy: Boolean, action
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (showAll) {
-                    val lit = visited && own.isEmpty() && !busy
+                    val lit = visited && (own.isEmpty() || dull) && !busy
                     val phase = rememberPulse(2_600)
                     InkButton(
                         "Επιλογή αρχείου", actions.pick, Modifier.weight(1f).then(if (lit) Modifier.signalEdge(color, 30.dp, phase) else Modifier), icon = Glyphs.Import, enabled = !busy,
-                        style = if (own.isEmpty()) ButtonStyle.Signal else ButtonStyle.Quiet,
+                        style = if (own.isEmpty() || dull) ButtonStyle.Signal else ButtonStyle.Quiet,
                     )
                 } else {
                     InkButton("Άλλο μοντέλο", { open = true }, Modifier.weight(1f), icon = Glyphs.Plus, style = ButtonStyle.Quiet)
@@ -194,7 +204,7 @@ private fun LivingDot(on: Boolean, color: Color) {
     }
 }
 
-/** A file on its way in, or why it did not come in. */
+/** A file on its way in, and then how it ended. */
 @Composable
 fun ImportCard(state: ModelImport?, cancel: () -> Unit, dismiss: () -> Unit) {
     val last = lastOf(state)
@@ -205,12 +215,15 @@ fun ImportCard(state: ModelImport?, cancel: () -> Unit, dismiss: () -> Unit) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (shown.error != null) {
                         Text(shown.error, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                    } else if (shown.arrived) {
+                        Text("Αντιγράφηκε", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                        Text("Το αρχείο στις «Λήψεις» δεν χρειάζεται πια. Μπορείς να το σβήσεις για να ελευθερωθεί χώρος.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
                     } else {
                         Text("Αντιγράφω το μοντέλο… ${(shown.fraction * 100).toInt()}%", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
                         AxonProgress(shown.fraction, thickness = 5.dp)
                     }
                 }
-                GlyphButton(Glyphs.Close, if (shown.error != null) "Κλείσιμο" else "Ακύρωση", if (shown.error != null) dismiss else cancel, tint = Ink.Faint)
+                GlyphButton(Glyphs.Close, if (shown.copying) "Ακύρωση" else "Κλείσιμο", if (shown.copying) cancel else dismiss, tint = Ink.Faint)
             }
         }
     }

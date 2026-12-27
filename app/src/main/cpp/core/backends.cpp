@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <mutex>
 
+#include "ggml-cpu.h"
 #include "log.h"
 
 namespace mneme {
@@ -186,6 +187,54 @@ std::string cpu_features() {
         out += name;
     }
     return out;
+}
+
+void * cpu_function(const char * name) {
+    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    return dev ? ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), name) : nullptr;
+}
+
+void ThreadTeam::start(ggml_backend_t backend, int threads) {
+    stop();
+    backend_ = backend;
+    size_ = std::max(1, threads);
+    if (auto set_threads = cpu_proc<ggml_backend_set_n_threads_t>("ggml_backend_set_n_threads")) {
+        set_threads(backend, size_);
+    }
+    auto new_pool = cpu_proc<decltype(ggml_threadpool_new) *>("ggml_threadpool_new");
+    auto set_pool = cpu_proc<decltype(ggml_backend_cpu_set_threadpool) *>("ggml_backend_cpu_set_threadpool");
+    if (!new_pool || !set_pool) {
+        return;
+    }
+    const CpuTopology & topo = cpu_topology();
+    const int fast = (int) topo.fast_cores.size();
+    ggml_threadpool_params params = ggml_threadpool_params_default(size_);
+    if (size_ <= fast && fast < topo.total) {
+        for (int core : topo.fast_cores) {
+            if (core < GGML_MAX_N_THREADS) {
+                params.cpumask[core] = true;
+            }
+        }
+    }
+    params.strict_cpu = false;
+    pool_ = new_pool(&params);
+    if (pool_) {
+        set_pool(backend, pool_);
+    }
+}
+
+void ThreadTeam::stop() {
+    if (pool_) {
+        if (auto set_pool = cpu_proc<decltype(ggml_backend_cpu_set_threadpool) *>("ggml_backend_cpu_set_threadpool")) {
+            set_pool(backend_, nullptr);
+        }
+        if (auto free_pool = cpu_proc<decltype(ggml_threadpool_free) *>("ggml_threadpool_free")) {
+            free_pool(pool_);
+        }
+    }
+    pool_ = nullptr;
+    backend_ = nullptr;
+    size_ = 0;
 }
 
 } // namespace mneme

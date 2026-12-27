@@ -8,6 +8,7 @@ import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.Person
 import com.whisperlm.app.domain.Source
 import com.whisperlm.app.domain.Speaker
+import com.whisperlm.app.domain.WordMark
 import com.whisperlm.app.memory.MemoryLine
 import com.whisperlm.app.ml.models.ModelFile
 import com.whisperlm.app.ml.models.ModelKind
@@ -39,12 +40,15 @@ internal object Sample {
         Dialogue(15, "Για το ταξίδι στη Νάξο", "e.wav", time(9, 21), 1_210_000, "el", DialogueState.Ready, wave(5), listOf(voice(0, 5, 560_000), voice(1, 1, 300_000))),
     )
 
+    /** Every word is clear, except for some. */
+    private fun marks(words: Int, vararg unclear: Int) = List(words) { WordMark(it * 350, if (it in unclear) 0.25f else 0.95f) }
+
     val lines = listOf(
         Line(101, 0, 1_200, 5_100, "Γιώργο, τελικά θα έρθετε το Σάββατο ή την Κυριακή;"),
-        Line(102, 1, 5_600, 10_900, "Την Κυριακή, γιατί το Σάββατο έχω να παραδώσω τα σχέδια για το σπίτι στην Αίγινα."),
+        Line(102, 1, 5_600, 10_900, "Την Κυριακή, γιατί το Σάββατο έχω να παραδώσω τα σχέδια για το σπίτι στην Αίγινα.", marks(15, 14)),
         Line(103, 1, 11_200, 14_000, "Θα φέρω εγώ το κρασί, μη σε νοιάζει."),
         Line(104, 2, 14_600, 19_800, "Φέρτε και τα παιδιά. Έχω φτιάξει παστίτσιο για δέκα άτομα."),
-        Line(105, 0, 20_300, 27_000, "Μαμά, θυμήσου ότι η Ιφιγένεια δεν τρώει γαλακτοκομικά. Μίλησα με τη γιατρό την περασμένη εβδομάδα."),
+        Line(105, 0, 20_300, 27_000, "Μαμά, θυμήσου ότι η Ιφιγένεια δεν τρώει γαλακτοκομικά. Μίλησα με τη γιατρό την περασμένη εβδομάδα.", marks(15, 4, 7)),
         Line(106, 2, 27_400, 33_000, "Το ξέρω, γι' αυτήν έχω κάνει γεμιστά. Θα στρώσω στην αυλή αν δεν βρέξει."),
         Line(107, 1, 33_600, 38_100, "Λέει ότι θα έχει ήλιο. Στις δύο το μεσημέρι είναι καλά;"),
         Line(108, 0, 38_500, 41_700, "Στις δύο, τέλεια. Ποιος θα πάρει τον παππού;"),
@@ -63,7 +67,7 @@ internal object Sample {
     )
 
     val models = listOf(
-        ModelFile(ModelKind.Speech, sized("ggml-large-v3-turbo-q5_0.bin", 574_041_195), true),
+        ModelFile(ModelKind.Speech, sized("cohere-transcribe-2.0-Q4_K_M.gguf", 1_435_000_000), true, sharp = true),
         ModelFile(ModelKind.Chat, sized("gemma-3-1b-it-qat-Q4_0.gguf", 720_425_024), true),
         ModelFile(ModelKind.Chat, sized("gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf", 2_600_000_000), false),
     )
@@ -76,7 +80,7 @@ internal object Sample {
     }
 
     /** A file that only has a name and a size. */
-    private fun sized(name: String, bytes: Long): File = object : File("/models/$name") {
+    fun sized(name: String, bytes: Long): File = object : File("/models/$name") {
         override fun length() = bytes
     }
 }

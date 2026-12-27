@@ -32,15 +32,6 @@ const std::vector<std::string> kStops = {
     "<|user|>", "<|assistant|>", "<|endoftext|>", "</s>", "[INST]", "<turn|>", "<|turn>",
 };
 
-template <typename Fn>
-Fn cpu_proc(const char * name) {
-    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    if (!dev) {
-        return nullptr;
-    }
-    return reinterpret_cast<Fn>(ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), name));
-}
-
 std::string meta(const llama_model * model, const char * key) {
     char buf[512] = {0};
     const int n = llama_model_meta_val_str(model, key, buf, sizeof(buf));

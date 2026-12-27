@@ -22,6 +22,8 @@ local.properties
 *.task
 *.onnx
 !app/src/main/cpp/**/*.h
+# The dictionary belongs to the source: scripts/build-lexicon.py makes it from two word lists.
+!/app/src/main/assets/lexicon/*.bin
 
 # Android generated
 **/R.java
