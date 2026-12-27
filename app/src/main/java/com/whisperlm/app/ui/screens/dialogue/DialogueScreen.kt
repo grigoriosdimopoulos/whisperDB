@@ -80,7 +80,9 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.withResumed
 import com.whisperlm.app.core.audio.PlaybackState
 import com.whisperlm.app.core.inWords
 import com.whisperlm.app.domain.Dialogue
@@ -212,8 +214,7 @@ fun DialogueScreen(model: DialogueModel, at: Long, back: (() -> Unit)?, onGone: 
     val shown = dialogue
     if (shown == null) {
         // An old answer may still lead to a conversation that has been deleted since.
-        LaunchedEffect(model) {
-            delay(1_200)
+        LeaveWhenMissing(model.missing.collectAsStateWithLifecycle().value) {
             if (!model.deleting.value) {
                 messages.show("Αυτή η συνομιλία έχει ξεχαστεί", Glyphs.Info)
                 gone()
@@ -228,6 +229,17 @@ fun DialogueScreen(model: DialogueModel, at: Long, back: (() -> Unit)?, onGone: 
         ),
         playback, if (lines == null) null else at, actions, model.place,
     )
+}
+
+/** Nothing leaves only because the database takes its time, as it does right after the start of a busy phone. */
+@Composable
+internal fun LeaveWhenMissing(missing: Boolean, leave: () -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val go by rememberUpdatedState(leave)
+    LaunchedEffect(lifecycle, missing) {
+        // A step back is only possible once the way in has ended.
+        if (missing) lifecycle.withResumed { go() }
+    }
 }
 
 /** @param at null while the lines are still being loaded */

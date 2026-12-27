@@ -64,8 +64,11 @@ class DialogueModel @AssistedInject constructor(
     private val player = Player(context, viewModelScope)
     val playback: StateFlow<PlaybackState> = player.state
 
-    /** The first value is null; afterwards null means that it was deleted. */
+    /** Null while the database is still being asked, and when there is no such conversation: see [missing]. */
     val dialogue: StateFlow<Dialogue?> = repository.observe(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** True once the database has answered that this conversation does not exist, or no longer. */
+    val missing: StateFlow<Boolean> = repository.observe(id).map { it == null }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     val lines: StateFlow<List<Line>?> = repository.observeLines(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val progress: StateFlow<Progress?> = processor.progress.map { it[id] }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val error: StateFlow<String?> = processor.errors.map { it[id] }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
