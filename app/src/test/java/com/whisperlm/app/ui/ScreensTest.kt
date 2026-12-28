@@ -16,6 +16,7 @@ import com.whisperlm.app.core.audio.PlaybackState
 import com.whisperlm.app.core.settings.Settings
 import com.whisperlm.app.data.ProcessedLine
 import com.whisperlm.app.domain.DialogueState
+import com.whisperlm.app.domain.Heard
 import com.whisperlm.app.memory.Found
 import com.whisperlm.app.memory.Search
 import com.whisperlm.app.memory.Thinking
@@ -172,6 +173,48 @@ class ScreensTest {
         val lines = Sample.lines.take(3).map { ProcessedLine(it.speaker, it.startMs, it.endMs, it.text) }
         DialogueContent(
             DialogueView(Sample.dialogues[1], progress = Progress(Stage.Words, 0.35f, lines, 3)), mutableStateOf(PlaybackState(File("a"), false, 0, 372_000)), null, DialogueActions(),
+        )
+    }
+
+    /** All of it was listened to, and not a word came out: the app says what it did, and offers to try again. */
+    @Test fun dialogueWordless() = shot("dialogue-wordless", dim = 0.6f) {
+        val heard = Heard(776_000, 776_000, 2_800, 0, 23, 23, 0, -39, 0, clear = false, twice = false)
+        DialogueContent(
+            DialogueView(Sample.dialogues[1].copy(title = "Στο συνεργείο", durationMs = 776_000, state = DialogueState.Ready, ear = "cohere-transcribe-2b.gguf", heard = heard)),
+            mutableStateOf(PlaybackState(File("a"), false, 0, 776_000)), -1, DialogueActions(),
+        )
+    }
+
+    /** Words came out of a noise as loud as the voices: the app says that they are worth less. */
+    @Test fun dialogueNoisy() = shot("dialogue-noisy", dim = 0.6f) {
+        val heard = Heard(1_504_000, 1_504_000, 1_390_000, 0, 44, 2, 2_610, -39, -36, clear = false, twice = false, noisy = true)
+        DialogueContent(
+            DialogueView(Sample.dialogues[0].copy(heard = heard), Sample.lines, known = Sample.people), mutableStateOf(PlaybackState(File("a"), false, 0, 1_504_000)), -1, DialogueActions(),
+        )
+    }
+
+    /** An older version called it silent. It is listened to again, and there is no old text to speak of. */
+    @Test fun dialogueWordlessAgain() = shot("dialogue-wordless-again", dim = 0.6f) {
+        val lines = Sample.lines.take(2).map { ProcessedLine(it.speaker, it.startMs, it.endMs, it.text) }
+        DialogueContent(
+            DialogueView(Sample.dialogues[1].copy(title = "Στο συνεργείο", durationMs = 776_000, state = DialogueState.Again), progress = Progress(Stage.Words, 0.2f, lines, 2)),
+            mutableStateOf(PlaybackState(File("a"), false, 0, 776_000)), null, DialogueActions(),
+        )
+    }
+
+    /** With an older model, in a noise as loud as the voices: nothing was given to it, and the app says why. */
+    @Test fun dialogueWordlessWhisper() = shot("dialogue-wordless-whisper", dim = 0.6f) {
+        val heard = Heard(776_000, 0, 700_000, 0, 0, 0, 0, -39, -36, clear = false, twice = false, noisy = true)
+        DialogueContent(
+            DialogueView(Sample.dialogues[1].copy(title = "Στο συνεργείο", durationMs = 776_000, state = DialogueState.Ready, ear = "ggml-large-v3-turbo-q5_0.bin", heard = heard)),
+            mutableStateOf(PlaybackState(File("a"), false, 0, 776_000)), -1, DialogueActions(),
+        )
+    }
+
+    /** Not a word at first, so every second of it is listened to once more. */
+    @Test fun dialogueFormingAgain() = shot("dialogue-forming-again", dim = 0.6f) {
+        DialogueContent(
+            DialogueView(Sample.dialogues[1], progress = Progress(Stage.Words, 0.35f, emptyList(), 2, again = true)), mutableStateOf(PlaybackState(File("a"), false, 0, 372_000)), null, DialogueActions(),
         )
     }
 

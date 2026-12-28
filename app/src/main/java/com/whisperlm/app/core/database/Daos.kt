@@ -126,8 +126,14 @@ interface DialogueDao {
     @Query("UPDATE dialogues SET title = :title, recorded_at = :recordedAt WHERE id = :id")
     suspend fun updateDetails(id: Long, title: String, recordedAt: Long)
 
-    /** What was written down before stays when a second hearing fails. */
-    @Query("UPDATE dialogues SET state = CASE state WHEN 3 THEN 1 ELSE 2 END WHERE id = :id")
+    /**
+     * What was written down before stays when a second hearing fails. A recording that waited
+     * to be listened to again without a text, as an older version left it, has nothing to keep.
+     */
+    @Query(
+        "UPDATE dialogues SET state = CASE WHEN state = 3 AND EXISTS (SELECT 1 FROM segments WHERE dialogue_id = dialogues.id) THEN 1 ELSE 2 END " +
+            "WHERE id = :id",
+    )
     suspend fun markFailed(id: Long)
 
     /** To be listened to again. Those that have no text yet simply wait. */
@@ -140,8 +146,15 @@ interface DialogueDao {
     @Query("UPDATE dialogues SET state = 1 WHERE state = 3")
     suspend fun leaveAsTheyAre()
 
-    @Query("UPDATE dialogues SET state = 1, language = :language, ear = :ear WHERE id = :id")
-    suspend fun markReady(id: Long, language: String, ear: String)
+    @Query("UPDATE dialogues SET state = 1, language = :language, ear = :ear, heard = :heard WHERE id = :id")
+    suspend fun markReady(id: Long, language: String, ear: String, heard: String)
+
+    /** The text that is there stays, whatever was planned for it. [ear], when given, is who listened last. */
+    @Query("UPDATE dialogues SET state = 1, ear = COALESCE(:ear, ear) WHERE id = :id")
+    suspend fun keepText(id: Long, ear: String? = null)
+
+    @Query("SELECT COUNT(*) FROM segments WHERE dialogue_id = :dialogueId")
+    suspend fun countSegments(dialogueId: Long): Int
 
     /** What nobody has listened to yet comes first. */
     @Query("SELECT id FROM dialogues WHERE state IN (0, 3) AND audio_file IS NOT NULL ORDER BY state, id")

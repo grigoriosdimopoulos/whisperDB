@@ -252,6 +252,7 @@ private fun DialogueCard(item: Found, typed: String, progress: Progress?, select
                     }
                     dialogue.state == DialogueState.Failed -> Text("Δεν κατάφερα να την καταλάβω", style = MaterialTheme.typography.bodySmall, color = Ink.Coral)
                     item.line != null -> Text(highlight(item.line.speakerName, item.line.text, typed), style = MaterialTheme.typography.bodySmall, color = Ink.Soft, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    dialogue.speakers.isEmpty() -> Text("Δεν ξεχώρισα λόγια", style = MaterialTheme.typography.bodySmall, color = Ink.Faint)
                     else -> Voices(dialogue.speakers)
                 }
             }

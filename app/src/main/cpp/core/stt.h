@@ -10,6 +10,7 @@
 
 #include "cohere.h"
 #include "lexicon.h"
+#include "sound.h"
 
 struct whisper_context;
 struct whisper_vad_context;
@@ -30,11 +31,6 @@ private:
     void * file_ = nullptr;
     int64_t data_offset_ = 0;
     int64_t samples_ = 0;
-};
-
-struct Span {
-    int64_t begin = 0;  // samples
-    int64_t end = 0;
 };
 
 struct Word {
@@ -61,12 +57,30 @@ struct SttConfig {
     int  threads = 0;            // 0: as many as this phone has fast cores to spare
     int  beams = 4;              // readings of the sound that are followed side by side
     SpellingPrice price{8, 2};   // what an unknown word costs, in nats
+    int64_t ticket = 0;          // who asked: cancel(ticket) stops this work and no other. 0: nobody in particular
 };
 
 struct SttSink {
     std::function<void(float fraction)> on_progress;
     std::function<void(const Segment &)> on_segment;
     std::function<void(const std::vector<Span> &)> on_speech;  // speech spans, in file samples
+    std::function<void()> on_again;  // not a word was understood: all of it is listened to once more, from the start
+};
+
+// What became of the sound of a recording: for telling the truth when no words came out of it.
+struct Heard {
+    int64_t total_ms = 0;     // its length
+    int64_t listened_ms = 0;  // how much of it the model was given
+    int64_t voice_ms = 0;     // where the detector heard a voice
+    int64_t silent_ms = 0;    // without any sound at all
+    int pieces = 0;           // how many pieces the model was given
+    int wordless = 0;         // and for how many of them it wrote nothing (Cohere only)
+    int words = 0;
+    float quiet_db = 0;       // how loud its quiet moments are, in dB below full scale
+    float voice_db = 0;       // and its voices, where the detector is sure of one; 0 when it is sure of none
+    bool clear = false;       // quiet between the words: the detector was believed
+    bool twice = false;       // nothing was understood at first, so all of it was listened to
+    bool drowned = false;     // in most of it the noise is about as loud as the voices
 };
 
 struct SttResult {
@@ -74,6 +88,7 @@ struct SttResult {
     bool cancelled = false;
     std::string language;
     int  segments = 0;
+    Heard heard;
 };
 
 // Cuts a part of the sound into pieces of at most `longest` samples, each at a quiet moment.
@@ -96,14 +111,26 @@ public:
 
     SttResult transcribe(const SttConfig & config, const SttSink & sink);
 
-    // Only the speech detection, without a whisper model.
-    bool detect_speech(const std::string & audio_path, const std::string & vad_model_path, std::vector<Span> & out);
+    // Only a look at a recording, without a hearing model: where the detector hears
+    // voices, and what its sound is like.
+    bool detect_speech(const std::string & audio_path, const std::string & vad_model_path, std::vector<Span> & out,
+                       Heard * heard = nullptr);
 
+    // Stops whatever is being written down right now.
     void cancel() { cancel_.store(true); }
+    // Stops the work that was or will be started with this ticket, and no other: the wish
+    // may arrive before the work has begun, or after the next one has.
+    void cancel(int64_t ticket);
 
 private:
-    SttResult transcribe_whisper_locked(const SttConfig & config, const SttSink & sink, WavReader & wav);
-    SttResult transcribe_cohere_locked(const SttConfig & config, const SttSink & sink, WavReader & wav);
+    struct Stretch;
+    void transcribe_whisper_locked(const SttConfig & config, const SttSink & sink, WavReader & wav,
+                                   const std::vector<Stretch> & stretches, SttResult & result);
+    void transcribe_cohere_locked(const SttConfig & config, const SttSink & sink, WavReader & wav,
+                                  const std::vector<Stretch> & stretches, const Room & room, SttResult & result);
+    bool survey_locked(WavReader & wav, bool with_detector, bool cut_between_voices,
+                       const std::function<void(float)> & on_progress, std::vector<Stretch> & stretches, Room & room,
+                       Heard & heard);
     void unload_model_locked();
     bool ensure_vad_locked(const std::string & path);
     void ensure_lexicon_locked(const SttConfig & config);
@@ -111,6 +138,9 @@ private:
 
     std::mutex mutex_;
     std::atomic<bool> cancel_{false};
+    std::mutex tickets_mutex_;
+    std::vector<int64_t> cancelled_tickets_;  // wishes that came before their work
+    int64_t running_ticket_ = 0;
     whisper_context * ctx_ = nullptr;
     std::unique_ptr<CohereModel> cohere_;
     whisper_vad_context * vad_ = nullptr;

@@ -1,5 +1,7 @@
 package com.whisperlm.app.ml.whisper
 
+import com.whisperlm.app.domain.Heard
+
 /** @param confidence how sure the ear was of its least certain part, 0 to 1 */
 data class Word(val startMs: Long, val endMs: Long, val text: String, val confidence: Float = 1f)
 
@@ -13,8 +15,13 @@ data class TranscriptSegment(
     val text: String get() = words.joinToString("") { it.text }.trim()
 }
 
-/** @param ear the file name of the model that listened */
-data class Transcript(val language: String, val segments: List<TranscriptSegment>, val speech: List<LongRange>, val ear: String)
+/**
+ * @param ear the file name of the model that listened
+ * @param heard what became of the sound, or null when the engine did not say
+ */
+data class Transcript(
+    val language: String, val segments: List<TranscriptSegment>, val speech: List<LongRange>, val ear: String, val heard: Heard? = null,
+)
 
 /**
  * Whisper learned from subtitles, and when it hears nothing it sometimes writes the

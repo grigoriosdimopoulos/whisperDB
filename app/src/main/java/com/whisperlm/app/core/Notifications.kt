@@ -73,7 +73,7 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
             .setContentTitle(
                 when (progress?.stage) {
                     Stage.Voices -> "Ξεχωρίζω τις φωνές"
-                    Stage.Words -> "Γράφω όσα ειπώθηκαν"
+                    Stage.Words -> if (progress.again) "Ακούω ξανά ολόκληρη την ηχογράφηση" else "Γράφω όσα ειπώθηκαν"
                     else -> "Σχηματίζεται ανάμνηση"
                 },
             )
@@ -91,8 +91,9 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
      * Says that a conversation can be read now, unless the app is on the screen and says it itself.
      *
      * @param words whether anything was said in it
+     * @param kept nothing was understood this time, and the text that was there before stays
      */
-    fun understood(id: Long, title: String, words: Boolean) {
+    fun understood(id: Long, title: String, words: Boolean, kept: Boolean = false) {
         val own = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
         if (own.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return
         update(
@@ -100,7 +101,7 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
             NotificationCompat.Builder(context, READY_CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setColor(ACCENT)
-                .setContentTitle(if (words) "Η ανάμνηση σχηματίστηκε" else "Δεν άκουσα λόγια")
+                .setContentTitle(if (words) "Η ανάμνηση σχηματίστηκε" else if (kept) "Δεν ξεχώρισα λόγια. Το κείμενο έμεινε όπως ήταν" else "Δεν ξεχώρισα λόγια")
                 .setContentText(title)
                 .setContentIntent(openApp("dialogue/$id", READY + (id % 1_000).toInt()))
                 .setAutoCancel(true)

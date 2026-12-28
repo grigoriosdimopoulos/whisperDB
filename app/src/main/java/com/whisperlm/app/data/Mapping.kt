@@ -7,6 +7,7 @@ import com.whisperlm.app.core.database.SegmentEntity
 import com.whisperlm.app.core.database.SpeakerRow
 import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.domain.DialogueState
+import com.whisperlm.app.domain.Heard
 import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.Person
 import com.whisperlm.app.domain.Speaker
@@ -53,6 +54,7 @@ internal fun DialogueEntity.toDomain(speakers: List<Speaker>) = Dialogue(
     waveform = waveform.map { it / 127f },
     speakers = speakers,
     ear = ear,
+    heard = Heard.decode(heard),
 )
 
 internal fun FloatArray.toBytes(): ByteArray =

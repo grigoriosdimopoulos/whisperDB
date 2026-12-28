@@ -77,7 +77,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -90,6 +89,8 @@ import com.whisperlm.app.domain.DialogueState
 import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.Person
 import com.whisperlm.app.domain.Speaker
+import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.processing.Processor
 import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.Stage
 import com.whisperlm.app.ui.LocalFrame
@@ -134,6 +135,8 @@ data class DialogueView(
     val error: String? = null,
     val guesses: Map<Int, Person> = emptyMap(),
     val known: List<Person> = emptyList(),
+    /** The hearing model that is given all of a recording knows the language that is spoken. */
+    val sharpKnows: Boolean = true,
 )
 
 class DialogueActions(
@@ -226,6 +229,7 @@ fun DialogueScreen(model: DialogueModel, at: Long, back: (() -> Unit)?, onGone: 
         DialogueView(
             shown, lines.orEmpty(), model.progress.collectAsStateWithLifecycle().value, model.error.collectAsStateWithLifecycle().value,
             model.guesses.collectAsStateWithLifecycle().value, model.known.collectAsStateWithLifecycle().value,
+            model.sharpKnows.collectAsStateWithLifecycle().value,
         ),
         playback, if (lines == null) null else at, actions, model.place,
     )
@@ -325,21 +329,18 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
             item(key = "title") { Title(view, actions) { naming = it } }
             if (news) {
                 item(key = "state") {
-                    if (dialogue.state != DialogueState.Ready) Unfinished(view, actions) else Glass(Modifier.fillMaxWidth().widthIn(max = 720.dp), accent = Ink.Coral) {
+                    // Listened to the end and found no words: that is an answer, not a failure.
+                    val nothing = view.error == Processor.NOT_A_WORD
+                    if (dialogue.state != DialogueState.Ready) Unfinished(view, actions) else Glass(Modifier.fillMaxWidth().widthIn(max = 720.dp), accent = if (nothing) Ink.Gold else Ink.Coral) {
                         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Δεν κατάφερα να την ξανακούσω", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
-                            Text("${view.error} Κράτησα το κείμενο που είχα.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
+                            Text(if (nothing) "Την άκουσα ξανά και δεν ξεχώρισα λόγια" else "Δεν κατάφερα να την ξανακούσω", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                            Text(if (nothing) "Κράτησα το κείμενο που είχα." else "${view.error} Κράτησα το κείμενο που είχα.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
                         }
                     }
                 }
             }
-            if (ready && lines.isEmpty()) {
-                item(key = "silence") {
-                    Text(
-                        "Δεν άκουσα λόγια σε αυτή την ηχογράφηση.", Modifier.fillMaxWidth().padding(vertical = 50.dp), style = MaterialTheme.typography.titleMedium, color = Ink.Soft,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+            if (dialogue.state == DialogueState.Ready && lines.isEmpty() && at != null) {
+                item(key = "silence") { Wordless(dialogue, view.sharpKnows, actions) }
             }
             if (ready) {
                 itemsIndexed(lines, key = { _, l -> l.id }, contentType = { _, _ -> "line" }) { i, item ->
@@ -457,6 +458,23 @@ private fun Title(view: DialogueView, actions: DialogueActions, onName: (Int) ->
             if (view.lines.any { it.doubtful.isNotEmpty() }) {
                 Text("Όσες λέξεις έχουν τελείες από κάτω δεν τις άκουσα καθαρά. Κράτα πατημένη μια φράση για να τη διορθώσεις.", style = MaterialTheme.typography.bodySmall, color = Ink.Faint)
             }
+            if (view.lines.isNotEmpty() && dialogue.heard?.noisy == true) {
+                Text("Ο θόρυβος εδώ είναι σχεδόν όσο δυνατός όσο οι φωνές: το κείμενο έχει περισσότερα λάθη απ' ό,τι συνήθως.", style = MaterialTheme.typography.bodySmall, color = Ink.Faint)
+            }
+        }
+    }
+}
+
+/** A conversation out of which no words came: what was done with its sound, and a way to try again. */
+@Composable
+private fun Wordless(dialogue: Dialogue, sharpKnows: Boolean, actions: DialogueActions) {
+    val words = remember(dialogue.heard, dialogue.ear, sharpKnows) { NoWords.about(dialogue.heard, ModelStore.wasSharp(dialogue.ear), sharpKnows) }
+    Glass(Modifier.fillMaxWidth().widthIn(max = 720.dp).padding(top = 22.dp)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(words.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
+            Text(words.body, style = MaterialTheme.typography.bodyMedium, color = Ink.Soft)
+            words.detail?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Ink.Faint) }
+            if (dialogue.audioFile != null) InkButton("Άκουσέ την ξανά", actions.listenAgain, Modifier.padding(top = 4.dp), icon = Glyphs.Again)
         }
     }
 }
@@ -476,6 +494,8 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
             return
         }
         val progress = view.progress
+        // A second hearing of what has a text. Without one, the words are shown as they come, as the first time.
+        val old = view.dialogue.state == DialogueState.Again && view.lines.isNotEmpty()
         Glass(Modifier.fillMaxWidth(), accent = Ink.Teal) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -489,7 +509,8 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
                         Text(
                             when {
                                 progress?.stage == Stage.NeedsModel -> "Πρόσθεσε ένα μοντέλο ακοής στο Εργαστήριον"
-                                view.dialogue.state == DialogueState.Again -> "Το κείμενο από κάτω είναι το παλιό. Θα το αλλάξω όταν τελειώσω."
+                                old -> "Το κείμενο από κάτω είναι το παλιό. Θα το αλλάξω όταν τελειώσω."
+                                progress?.again == true -> "Με την πρώτη δεν ξεχώρισα λόγια. Τώρα ακούω κάθε δευτερόλεπτό της."
                                 voices > 0 -> "Άκουσα ${Format.count(voices, "φωνή", "φωνές")}. Μπορείς να φύγεις από εδώ, συνεχίζω."
                                 else -> "Μπορείς να φύγεις από εδώ, συνεχίζω."
                             },
@@ -500,7 +521,7 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
                 if (progress != null && progress.stage != Stage.NeedsModel) AxonProgress(progress.overall, color = Ink.Teal, thickness = 5.dp)
             }
         }
-        if (view.dialogue.state == DialogueState.Again) return
+        if (old) return
         // Words appear while they are understood; the newest is at the top, where the eyes are.
         for (line in progress?.lines.orEmpty().takeLast(12).asReversed()) {
             androidx.compose.runtime.key(line.startMs) {

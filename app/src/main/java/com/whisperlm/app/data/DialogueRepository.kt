@@ -11,9 +11,11 @@ import com.whisperlm.app.core.database.SpeakerEntity
 import com.whisperlm.app.core.database.VoiceSampleEntity
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.domain.Dialogue
+import com.whisperlm.app.domain.Heard
 import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.WordMark
 import com.whisperlm.app.memory.MemoryLine
+import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.speaker.VoicePrint
 import java.io.File
 import javax.inject.Inject
@@ -25,8 +27,10 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
-/** What was found out about a recording, and the file name of the model that listened. */
-class ProcessedDialogue(val language: String, val lines: List<ProcessedLine>, val voices: List<ProcessedVoice>, val ear: String = "")
+/** What was found out about a recording, the file name of the model that listened, and what became of the sound. */
+class ProcessedDialogue(
+    val language: String, val lines: List<ProcessedLine>, val voices: List<ProcessedVoice>, val ear: String = "", val heard: Heard? = null,
+)
 class ProcessedLine(val speaker: Int, val startMs: Long, val endMs: Long, val text: String, val words: List<WordMark> = emptyList())
 class ProcessedVoice(val index: Int, val print: VoicePrint?, val speechMs: Long, val personId: Long?)
 
@@ -66,9 +70,17 @@ class DialogueRepository @Inject constructor(private val database: MnemeDatabase
     /**
      * Replaces everything known about what was said, in one step: readers never see half
      * of it. Names that somebody gave to the voices stay with them.
+     *
+     * A hearing that understood nothing never takes the place of a text: then the text
+     * stays as it is, and the answer is false.
      */
-    suspend fun saveResult(id: Long, result: ProcessedDialogue) = database.withTransaction {
-        if (dao.get(id) == null) return@withTransaction // deleted while we were listening
+    suspend fun saveResult(id: Long, result: ProcessedDialogue): Boolean = database.withTransaction {
+        if (dao.get(id) == null) return@withTransaction true // deleted while we were listening
+        if (result.lines.isEmpty() && dao.countSegments(id) > 0) {
+            // That the sharper ear has listened is remembered, or it would be offered this recording for ever.
+            dao.keepText(id, result.ear.takeIf(ModelStore::wasSharp))
+            return@withTransaction false
+        }
         val names = namesBefore(id, result.lines)
         dao.deleteSegments(id)
         dao.deleteSpeakers(id)
@@ -76,7 +88,8 @@ class DialogueRepository @Inject constructor(private val database: MnemeDatabase
         dao.insertSegments(
             result.lines.map { SegmentEntity(dialogueId = id, speaker = it.speaker, startMs = it.startMs, endMs = it.endMs, text = it.text, words = it.words.encoded()) },
         )
-        dao.markReady(id, result.language, result.ear)
+        dao.markReady(id, result.language, result.ear, result.heard?.encoded().orEmpty())
+        true
     }
 
     /** Whose voice each of the new voices was the last time this recording was listened to: the one that spoke at the same moments. */

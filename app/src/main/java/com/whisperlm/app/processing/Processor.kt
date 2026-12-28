@@ -62,6 +62,8 @@ data class Progress(
     val fraction: Float = 0f,
     val lines: List<ProcessedLine> = emptyList(),
     val voices: Int = 0,
+    /** Not a word was understood, and all of the recording is being listened to once more. */
+    val again: Boolean = false,
 ) {
     /** Progress over all stages: writing down takes much longer than telling voices apart. */
     val overall: Float
@@ -209,14 +211,24 @@ class Processor @Inject constructor(
                         soFar = soFar.copy(lines = soFar.lines + Aligner.align(listOf(segment), diarization.turns))
                         report(id, soFar)
                     }
+
+                    override fun onAgain() {
+                        soFar = soFar.copy(fraction = 0f, again = true)
+                        report(id, soFar)
+                    }
                 },
             )
             val lines = Aligner.align(transcript.segments, diarization.turns)
             report(id, Progress(Stage.Storing, 1f, lines, diarization.voices.size))
             withContext(NonCancellable) {
-                store(id, transcript, lines, diarization)
-                _understood.emit(id)
-                notifications.understood(id, dialogue.title, words = lines.isNotEmpty())
+                if (store(id, transcript, lines, diarization)) {
+                    _understood.emit(id)
+                    notifications.understood(id, dialogue.title, words = lines.isNotEmpty())
+                } else if (id !in abandoned) {
+                    // It had a text, and this time not a word came out. The text stays.
+                    _errors.update { it + (id to NOT_A_WORD) }
+                    notifications.understood(id, dialogue.title, words = false, kept = true)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -230,7 +242,8 @@ class Processor @Inject constructor(
         }
     }
 
-    private suspend fun store(id: Long, transcript: Transcript, lines: List<ProcessedLine>, diarization: Diarization) {
+    /** False when nothing was stored, because a text would have been replaced by nothing. */
+    private suspend fun store(id: Long, transcript: Transcript, lines: List<ProcessedLine>, diarization: Diarization): Boolean {
         val speakingMs = lines.groupBy { it.speaker }.mapValues { (_, own) -> own.sumOf { it.endMs - it.startMs } }
         // Voices that said nothing we could write down are of no use to anyone.
         val present = speakingMs.keys.sorted()
@@ -245,7 +258,7 @@ class Processor @Inject constructor(
             )
         }
         val renumbered = lines.map { ProcessedLine(present.indexOf(it.speaker), it.startMs, it.endMs, it.text, it.words) }
-        dialogues.saveResult(id, ProcessedDialogue(transcript.language, renumbered, voices, transcript.ear))
+        return dialogues.saveResult(id, ProcessedDialogue(transcript.language, renumbered, voices, transcript.ear, transcript.heard))
     }
 
     private fun memoryIsTight(): Boolean {
@@ -255,4 +268,9 @@ class Processor @Inject constructor(
     }
 
     private fun report(id: Long, progress: Progress) = _progress.update { if (id in abandoned) it else it + (id to progress) }
+
+    companion object {
+        /** Among the [errors]: a second hearing that ran to its end and found no words. The text from before was kept. */
+        const val NOT_A_WORD = "Αυτή τη φορά δεν ξεχώρισα λόγια."
+    }
 }

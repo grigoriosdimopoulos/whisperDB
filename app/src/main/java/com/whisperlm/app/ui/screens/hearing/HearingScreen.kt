@@ -341,10 +341,10 @@ private fun FormingCard(item: Forming, onClick: () -> Unit) {
 /** Where a recording is on its way to becoming a memory. */
 fun Progress?.describe(): String = when (this?.stage) {
     null -> "Περιμένει"
-    Stage.Queued -> "Περιμένει τη σειρά του"
+    Stage.Queued -> "Περιμένει τη σειρά της"
     Stage.NeedsModel -> "Περιμένει μοντέλο ακοής"
     Stage.Voices -> "Ξεχωρίζω τις φωνές… ${(fraction * 100).toInt()}%"
-    Stage.Words -> "Γράφω όσα ειπώθηκαν… ${(fraction * 100).toInt()}%"
+    Stage.Words -> "${if (again) "Την ακούω ξανά, ολόκληρη" else "Γράφω όσα ειπώθηκαν"}… ${(fraction * 100).toInt()}%"
     Stage.Storing -> "Αποθηκεύω"
 }
 

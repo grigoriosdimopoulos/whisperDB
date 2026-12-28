@@ -4,6 +4,7 @@
 //   mneme_cli count model.gguf "text"                  (into how many tokens it falls apart)
 //   mneme_cli stt   model.bin vad.bin audio.wav [language]
 //   mneme_cli vad   vad.bin audio.wav                  (from where to where somebody speaks)
+//   mneme_cli stop  model vad.bin short.wav long.wav   (a wish to stop reaches the work it is meant for, and no other)
 //   mneme_cli voice vad.bin audio.wav                  (how likely it is, for every 32 ms)
 //   mneme_cli hear  model.gguf audio.wav [language] [encoder-output.bin]   (one piece, every reading of it)
 //   mneme_cli try   model.gguf language "beams,word,name" ... -- a.wav b.wav ...
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <thread>
 
 #include "backends.h"
 #include "cohere.h"
@@ -142,6 +144,10 @@ static int stt(const std::string & model, const std::string & vad, const std::st
         monotonic = monotonic && p >= last - 1e-4f && p <= 1.0001f;
         last = p;
     };
+    sink.on_again = [&] {
+        std::printf("# not a word: listening to all of it again\n");
+        last = 0;
+    };
     sink.on_speech = [&](const std::vector<Span> & spans) {
         for (const Span & s : spans) {
             std::printf("# speech %.2f - %.2f\n", s.begin / 16000.0, s.end / 16000.0);
@@ -162,6 +168,12 @@ static int stt(const std::string & model, const std::string & vad, const std::st
     };
     const auto t = std::chrono::steady_clock::now();
     const SttResult r = engine.transcribe(config, sink);
+    const Heard & h = r.heard;
+    std::printf("# heard: %.1f of %.1f s given to the model in %d pieces (%d without a word), detector: voice in %.1f s, "
+                "no sound in %.1f s, quiet %.0f dB, voices %.0f dB, %s%s%s, %d words\n",
+                h.listened_ms / 1000.0, h.total_ms / 1000.0, h.pieces, h.wordless, h.voice_ms / 1000.0,
+                h.silent_ms / 1000.0, h.quiet_db, h.voice_db, h.clear ? "clear" : "not clear",
+                h.drowned ? ", noise as loud as the voices" : "", h.twice ? ", listened twice" : "", h.words);
     std::printf("# ok %d language %s segments %d progress %.2f %s, %.1f s\n", r.ok, r.language.c_str(), r.segments, last,
                 monotonic ? "monotonic" : "NOT MONOTONIC",
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
@@ -169,6 +181,77 @@ static int stt(const std::string & model, const std::string & vad, const std::st
 }
 
 // How likely somebody speaks, for every 32 ms.
+// A wish to stop carries the ticket of the work it means. It may come before that work
+// has begun, and it may come when the next piece of work is already running.
+static int stop(const std::string & model, const std::string & vad, const std::string & brief, const std::string & lengthy) {
+    using Clock = std::chrono::steady_clock;
+    const auto seconds = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
+    SttEngine engine;
+    if (!engine.load(model)) {
+        std::fprintf(stderr, "load failed\n");
+        return 1;
+    }
+    int failures = 0;
+    const auto check = [&](bool ok, const char * what) {
+        std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+        failures += ok ? 0 : 1;
+    };
+    int segments = 0;
+    SttSink sink;
+    sink.on_segment = [&](const Segment &) { ++segments; };
+    const auto work = [&](int64_t ticket, const std::string & audio) {
+        SttConfig config;
+        config.audio_path = audio;
+        config.vad_model_path = vad;
+        config.language = "el";
+        config.ticket = ticket;
+        segments = 0;
+        return engine.transcribe(config, sink);
+    };
+    const auto later = [&](int64_t ticket) {
+        return std::thread([&engine, ticket] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            engine.cancel(ticket);
+        });
+    };
+
+    engine.cancel(7);
+    auto t = Clock::now();
+    SttResult r = work(7, lengthy);
+    check(r.cancelled && !r.ok && segments == 0 && seconds(t) < 1, "a wish that came before the work stops it at once");
+
+    engine.cancel(7);
+    engine.cancel(3);
+    r = work(8, brief);
+    check(r.ok && !r.cancelled && segments > 0, "a wish for work that is over does not stop the next");
+
+    engine.cancel(10);
+    r = work(9, brief);
+    check(r.ok && segments > 0, "nor does a wish for work that is still to come");
+    r = work(10, brief);
+    check(r.cancelled && segments == 0, "which is stopped when its turn comes");
+    r = work(10, brief);
+    check(r.ok && segments > 0, "and only once");
+
+    std::thread wish = later(11);
+    t = Clock::now();
+    r = work(11, lengthy);
+    const double took = seconds(t);
+    wish.join();
+    check(r.cancelled && !r.ok && took < 12, "a wish in the middle of the work stops it");
+
+    wish = later(11);
+    r = work(12, brief);
+    wish.join();
+    check(r.ok && segments > 0, "a wish for other work does not");
+
+    engine.cancel();
+    r = work(0, brief);
+    check(r.ok && segments > 0, "work without a ticket goes on after everything was stopped");
+    std::printf(failures == 0 ? "all passed\n" : "%d failed\n", failures);
+    return failures == 0 ? 0 : 1;
+}
+
 static int voice(const std::string & model, const std::string & audio) {
     whisper_vad_context_params params = whisper_vad_default_context_params();
     params.use_gpu = false;
@@ -389,18 +472,24 @@ int main(int argc, char ** argv) {
     if (mode == "weigh") {
         return weigh(argv[2]);
     }
+    if (mode == "stop" && argc > 5) {
+        return stop(argv[2], argv[3], argv[4], argv[5]);
+    }
     if (mode == "voice" && argc > 3) {
         return voice(argv[2], argv[3]);
     }
     if (mode == "vad" && argc > 3) {
         SttEngine engine;
         std::vector<Span> spans;
-        if (!engine.detect_speech(argv[3], argv[2], spans)) {
+        Heard h;
+        if (!engine.detect_speech(argv[3], argv[2], spans, &h)) {
             return 1;
         }
         for (const Span & s : spans) {
             std::printf("%.2f %.2f\n", s.begin / 16000.0, s.end / 16000.0);
         }
+        std::printf("# %.1f s, voice in %.1f s, no sound in %.1f s, quiet %.0f dB, voices %.0f dB, %s\n", h.total_ms / 1000.0,
+                    h.voice_ms / 1000.0, h.silent_ms / 1000.0, h.quiet_db, h.voice_db, h.clear ? "clear" : "not clear");
         return 0;
     }
     return 2;

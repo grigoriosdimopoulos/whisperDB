@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 
 #include "../core/log.h"
 #include "../core/stt.h"
@@ -55,9 +56,10 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeUnload(JNIEnv *, jclass) {
     engine().unload();
 }
 
+// Stops the work that was, or will be, started with this ticket. Any thread may call it.
 JNIEXPORT void JNICALL
-Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeCancel(JNIEnv *, jclass) {
-    engine().cancel();
+Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeCancel(JNIEnv *, jclass, jlong ticket) {
+    engine().cancel((int64_t) ticket);
 }
 
 JNIEXPORT jbyteArray JNICALL
@@ -74,8 +76,9 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeMultilingual(JNIEnv *, jcl
 JNIEXPORT jbyteArray JNICALL
 Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, jclass, jbyteArray audio, jbyteArray vad,
                                                                   jbyteArray lexicon, jbyteArray language,
-                                                                  jbyteArray names, jobject listener) {
+                                                                  jbyteArray names, jlong ticket, jobject listener) {
     SttConfig config;
+    config.ticket = (int64_t) ticket;
     config.audio_path = to_string(env, audio);
     config.vad_model_path = to_string(env, vad);
     config.language = to_string(env, language);
@@ -86,6 +89,8 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
     jmethodID on_progress = env->GetMethodID(cls, "onProgress", "(F)V");
     jmethodID on_segment = env->GetMethodID(cls, "onSegment", "(JJFF[B[J[F)V");
     jmethodID on_speech = env->GetMethodID(cls, "onSpeech", "([J)V");
+    jmethodID on_again = env->GetMethodID(cls, "onAgain", "()V");
+    jmethodID on_heard = env->GetMethodID(cls, "onHeard", "([J)V");
 
     SttSink sink;
     const auto failed = [&] {
@@ -106,6 +111,12 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
             jlongArray array = spans_to_array(env, spans);
             env->CallVoidMethod(listener, on_speech, array);
             env->DeleteLocalRef(array);
+            failed();
+        }
+    };
+    sink.on_again = [&] {
+        if (!failed()) {
+            env->CallVoidMethod(listener, on_again);
             failed();
         }
     };
@@ -145,16 +156,25 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
     if (r.cancelled) {
         return to_bytes(env, "");
     }
-    return r.ok ? to_bytes(env, r.language.empty() ? "?" : r.language) : nullptr;
-}
-
-JNIEXPORT jlongArray JNICALL
-Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeDetectSpeech(JNIEnv * env, jclass, jbyteArray audio, jbyteArray vad) {
-    std::vector<Span> spans;
-    if (!engine().detect_speech(to_string(env, audio), to_string(env, vad), spans)) {
+    if (!r.ok) {
         return nullptr;
     }
-    return spans_to_array(env, spans);
+    // What became of the sound: the order is that of Heard.of in Models.kt.
+    const Heard & h = r.heard;
+    const jlong numbers[] = {
+        (jlong) h.total_ms, (jlong) h.listened_ms, (jlong) h.voice_ms, (jlong) h.silent_ms, (jlong) h.pieces,
+        (jlong) h.wordless, (jlong) h.words, (jlong) std::lround(h.quiet_db), (jlong) std::lround(h.voice_db),
+        (jlong) h.clear, (jlong) h.twice, (jlong) h.drowned,
+    };
+    const jsize count = (jsize) (sizeof(numbers) / sizeof(numbers[0]));
+    jlongArray array = env->NewLongArray(count);
+    env->SetLongArrayRegion(array, 0, count, numbers);
+    env->CallVoidMethod(listener, on_heard, array);
+    env->DeleteLocalRef(array);
+    if (env->ExceptionCheck()) {
+        return nullptr;
+    }
+    return to_bytes(env, r.language.empty() ? "?" : r.language);
 }
 
 } // extern "C"

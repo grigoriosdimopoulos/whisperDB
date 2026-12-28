@@ -10,17 +10,23 @@ internal object WhisperNative {
 
         /** [times] holds begin and end of each word, [sure] how certain it is. */
         fun onSegment(startMs: Long, endMs: Long, noSpeech: Float, confidence: Float, words: ByteArray, times: LongArray, sure: FloatArray)
+
+        /** Not a word was understood: all of it is listened to once more, from the start. */
+        fun onAgain()
+
+        /** At the end of a recording, what became of its sound: see [com.whisperlm.app.domain.Heard.of]. */
+        fun onHeard(numbers: LongArray)
     }
 
     @JvmStatic external fun nativeLoad(path: ByteArray): Boolean
     @JvmStatic external fun nativeUnload()
-    @JvmStatic external fun nativeCancel()
+    /** Stops the work that was, or will be, started with this ticket, and no other. */
+    @JvmStatic external fun nativeCancel(ticket: Long)
     @JvmStatic external fun nativeDescription(): ByteArray
     @JvmStatic external fun nativeMultilingual(): Boolean
 
+    /** Returns the language, an empty text when it was stopped, null when it failed. */
     @JvmStatic external fun nativeTranscribe(
-        audio: ByteArray, vad: ByteArray, lexicon: ByteArray, language: ByteArray, names: ByteArray, listener: Listener,
+        audio: ByteArray, vad: ByteArray, lexicon: ByteArray, language: ByteArray, names: ByteArray, ticket: Long, listener: Listener,
     ): ByteArray?
-
-    @JvmStatic external fun nativeDetectSpeech(audio: ByteArray, vad: ByteArray): LongArray?
 }

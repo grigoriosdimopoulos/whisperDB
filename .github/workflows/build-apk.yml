@@ -60,6 +60,12 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Werror -I "$core" app/src/main/cpp/tests/text_test.cpp "$core"/{letters,lexicon,text}.cpp -o text_test
           ./text_test app/src/main/assets/lexicon
 
+      - name: Tests of what is listened to in a recording
+        run: |
+          core=app/src/main/cpp/core
+          g++ -std=c++17 -O1 -Wall -Wextra -Werror -I "$core" app/src/main/cpp/tests/sound_test.cpp "$core"/sound.cpp -o sound_test
+          ./sound_test
+
       # The unit tests need no native code.
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest -x externalNativeBuildDebug --stacktrace

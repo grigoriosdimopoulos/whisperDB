@@ -43,6 +43,71 @@ enum class DialogueState {
     val hasText: Boolean get() = this == Ready || this == Again
 }
 
+/**
+ * What became of the sound of a recording the last time it was listened to. It is what
+ * there is to say when no words came out of it.
+ *
+ * @param listenedMs how much of it the hearing model was given
+ * @param voiceMs where the voice detector heard somebody
+ * @param silentMs without any sound at all
+ * @param pieces how many pieces the model was given, and for how many of them it wrote nothing: [wordless]
+ * @param words how many words were kept
+ * @param quietDb how loud the quiet moments are, in dB below full scale
+ * @param voiceDb the same for the voices the detector was sure of; 0 when it was sure of none
+ * @param clear quiet between the words, so the detector was believed where it heard nobody
+ * @param twice nothing was understood at first, so every second with a sound in it was listened to
+ * @param noisy in most of it the noise is about as loud as the voices: there a model gets every third
+ *   word wrong or worse, and Whisper is given only what the voice detector hears without help
+ */
+data class Heard(
+    val totalMs: Long,
+    val listenedMs: Long,
+    val voiceMs: Long,
+    val silentMs: Long,
+    val pieces: Int,
+    val wordless: Int,
+    val words: Int,
+    val quietDb: Int,
+    val voiceDb: Int,
+    val clear: Boolean,
+    val twice: Boolean,
+    val noisy: Boolean = false,
+) {
+    /** A file of zeros, a microphone that was shut off. */
+    val mute: Boolean get() = totalMs > 0 && silentMs * 50 >= totalMs * 49
+
+    /** All of it that has a sound was given to the model. */
+    val whole: Boolean get() = listenedMs + silentMs + 3_000 >= totalMs
+
+    /**
+     * The detector is sure of voices in a good part of it, well above the noise, and the
+     * model was given them. A model that writes nothing then has a problem of its own:
+     * the recording is not to blame.
+     */
+    val spoken: Boolean get() = clear && voiceMs >= minOf(30_000, maxOf(3_000, totalMs / 5)) && listenedMs * 2 >= voiceMs
+
+    fun encoded(): String = listOf(
+        VERSION, totalMs, listenedMs, voiceMs, silentMs, pieces, wordless, words, quietDb, voiceDb, if (clear) 1 else 0, if (twice) 1 else 0, if (noisy) 1 else 0,
+    ).joinToString(" ")
+
+    companion object {
+        private const val VERSION = 1L
+        private const val NUMBERS = 12
+
+        /** From the engine, in the order of stt_jni.cpp. */
+        fun of(numbers: LongArray): Heard? = if (numbers.size < NUMBERS) null else Heard(
+            numbers[0], numbers[1], numbers[2], numbers[3], numbers[4].toInt(), numbers[5].toInt(), numbers[6].toInt(),
+            numbers[7].toInt(), numbers[8].toInt(), numbers[9] != 0L, numbers[10] != 0L, numbers[11] != 0L,
+        )
+
+        /** From the database; null for what an older version of the app wrote, or a newer one. */
+        fun decode(text: String): Heard? {
+            val numbers = text.split(' ').map { it.toLongOrNull() ?: return null }
+            return if (numbers.firstOrNull() != VERSION) null else of(numbers.drop(1).toLongArray())
+        }
+    }
+}
+
 data class Dialogue(
     val id: Long,
     val title: String,
@@ -53,8 +118,10 @@ data class Dialogue(
     val state: DialogueState,
     val waveform: List<Float>,
     val speakers: List<Speaker>,
-    /** The file name of the hearing model that wrote it down; empty when nobody knows. */
+    /** The file name of the hearing model that wrote it down, or of a sharper one that listened later and found nothing to write; empty when nobody knows. */
     val ear: String = "",
+    /** Null until a version of the app that tells has listened to it. */
+    val heard: Heard? = null,
 )
 
 /**

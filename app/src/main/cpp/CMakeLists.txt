@@ -83,6 +83,7 @@ set(MNEME_CORE
     core/llm.cpp
     core/log.cpp
     core/mel.cpp
+    core/sound.cpp
     core/stt.cpp
     core/text.cpp)
 
@@ -103,4 +104,6 @@ else ()
     target_link_libraries(mneme_cli PRIVATE mneme_core)
     add_executable(text_test tests/text_test.cpp core/letters.cpp core/lexicon.cpp core/text.cpp)
     target_include_directories(text_test PRIVATE core)
+    add_executable(sound_test tests/sound_test.cpp core/sound.cpp)
+    target_include_directories(sound_test PRIVATE core)
 endif ()

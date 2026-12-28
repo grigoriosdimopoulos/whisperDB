@@ -61,14 +61,16 @@ data class DialogueEntity(
     val state: Int = STATE_WAITING,
     /** Loudness over time, one byte per slice, drawn as the signal of the recording. */
     val waveform: ByteArray = ByteArray(0),
-    /** The file name of the hearing model that wrote it down. */
+    /** The file name of the hearing model that wrote it down, or of a sharper one that listened later and found nothing to write. */
     @ColumnInfo(defaultValue = "") val ear: String = "",
+    /** What became of the sound when it was written down, see Heard.encoded; empty for what an older version listened to. */
+    @ColumnInfo(defaultValue = "") val heard: String = "",
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || (other is DialogueEntity && id == other.id && title == other.title &&
             audioFile == other.audioFile && recordedAt == other.recordedAt && createdAt == other.createdAt &&
             durationMs == other.durationMs && language == other.language && state == other.state && ear == other.ear &&
-            waveform.contentEquals(other.waveform))
+            heard == other.heard && waveform.contentEquals(other.waveform))
 
     override fun hashCode(): Int = id.hashCode() * 31 + title.hashCode()
 

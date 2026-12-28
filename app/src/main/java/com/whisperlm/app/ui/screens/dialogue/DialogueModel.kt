@@ -8,12 +8,14 @@ import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.audio.Player
 import com.whisperlm.app.core.audio.PlaybackState
 import com.whisperlm.app.core.files.AppFiles
+import com.whisperlm.app.core.settings.AppSettings
 import com.whisperlm.app.data.DialogueRepository
 import com.whisperlm.app.data.PeopleRepository
 import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.Person
 import com.whisperlm.app.memory.Mnemosyne
+import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.processing.Processor
 import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.VoiceSuggestions
@@ -55,6 +57,7 @@ class DialogueModel @AssistedInject constructor(
     private val suggestions: VoiceSuggestions,
     private val files: AppFiles,
     private val mnemosyne: Mnemosyne,
+    settings: AppSettings,
 ) : ViewModel() {
     @AssistedFactory
     interface Factory {
@@ -73,6 +76,10 @@ class DialogueModel @AssistedInject constructor(
     val progress: StateFlow<Progress?> = processor.progress.map { it[id] }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val error: StateFlow<String?> = processor.errors.map { it[id] }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val known: StateFlow<List<Person>> = people.people.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Whether the hearing model that is given all of a recording knows the language that is spoken: only then is it worth pointing to. */
+    val sharpKnows: StateFlow<Boolean> = settings.settings.map { it.language in Recommended.SHARP_LANGUAGES }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     /** «Μήπως είναι η Μαρία;» for voices without a name. */
     val guesses: StateFlow<Map<Int, Person>> = combine(

@@ -2,14 +2,17 @@ package com.whisperlm.app.ml.whisper
 
 import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.files.AppFiles
+import com.whisperlm.app.domain.Heard
 import com.whisperlm.app.ml.NativeRuntime
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -33,9 +36,15 @@ class WhisperEngine @Inject constructor(
     private val dispatcher = Executors.newSingleThreadExecutor { Thread(it, "mneme-whisper") }.asCoroutineDispatcher()
     private var loaded: File? = null
 
+    /** Every piece of work has its own number, so that a wish to stop reaches that work and no other. */
+    private val tickets = AtomicLong()
+
     interface Listener {
         fun onProgress(fraction: Float)
         fun onSegment(segment: TranscriptSegment)
+
+        /** Not a word was understood: all of the recording is listened to once more, from the start. */
+        fun onAgain() {}
     }
 
     /**
@@ -43,13 +52,16 @@ class WhisperEngine @Inject constructor(
      * @param names people who may be mentioned: they are words that exist, whatever the dictionary says
      */
     suspend fun transcribe(audio: File, language: String, names: List<String>, listener: Listener): Transcript =
-        cancellable {
+        cancellable { ticket ->
             ensureLoaded()
+            // Reading a large model takes half a minute, and somebody may have changed their mind.
+            ensureActive()
             val segments = ArrayList<TranscriptSegment>()
             val speech = ArrayList<LongRange>()
+            var heard: Heard? = null
             val detected = WhisperNative.nativeTranscribe(
                 audio.path.toByteArray(), files.bundled("models", VAD).path.toByteArray(),
-                LEXICON.map { files.bundled("lexicon", it).path }.joined(), language.toByteArray(), names.joined(),
+                LEXICON.map { files.bundled("lexicon", it).path }.joined(), language.toByteArray(), names.joined(), ticket,
                 object : WhisperNative.Listener {
                     override fun onProgress(fraction: Float) = listener.onProgress(fraction)
 
@@ -70,18 +82,22 @@ class WhisperEngine @Inject constructor(
                         segments += segment
                         listener.onSegment(segment)
                     }
+
+                    override fun onAgain() = listener.onAgain()
+
+                    override fun onHeard(numbers: LongArray) {
+                        heard = Heard.of(numbers)
+                    }
                 },
             )?.let { String(it) } ?: throw Complaint("Η μεταγραφή σταμάτησε από σφάλμα.")
-            Transcript(detected, segments, speech, loaded?.name.orEmpty())
+            if (detected.isEmpty()) {
+                // It was stopped. If nobody here asked for that, the half that was written is no transcript.
+                ensureActive()
+                throw Complaint("Η ακρόαση διακόπηκε πριν τελειώσει.")
+            }
+            // Only the words that were kept count: what the model makes up over a noise is thrown away above.
+            Transcript(detected, segments, speech, loaded?.name.orEmpty(), heard?.copy(words = segments.sumOf { it.words.size }))
         }
-
-    /** Where somebody talks, without writing down what they say. Needs no whisper model. */
-    suspend fun detectSpeech(audio: File): List<LongRange> = cancellable {
-        if (!runtime.available) throw Complaint("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
-        val spans = WhisperNative.nativeDetectSpeech(audio.path.toByteArray(), files.bundled("models", VAD).path.toByteArray())
-            ?: throw Complaint("Η ηχογράφηση δεν διαβάζεται.")
-        (spans.indices step 2).map { spans[it]..spans[it + 1] }
-    }
 
     suspend fun unload() = withContext(dispatcher) {
         if (loaded != null) WhisperNative.nativeUnload()
@@ -100,18 +116,23 @@ class WhisperEngine @Inject constructor(
         loaded = file
     }
 
-    /** Runs native work that stops at once when the coroutine is cancelled. */
-    private suspend fun <T> cancellable(block: suspend () -> T): T = withContext(dispatcher) {
+    /**
+     * Runs native work that stops at once when the coroutine is cancelled. The wish to stop
+     * carries the ticket of the work: it is kept when it comes before the engine has begun,
+     * and it cannot stop the work that comes next.
+     */
+    private suspend fun <T> cancellable(block: suspend CoroutineScope.(ticket: Long) -> T): T = withContext(dispatcher) {
+        val ticket = tickets.incrementAndGet()
         val finished = AtomicBoolean()
         val watcher = launch(Dispatchers.Default, CoroutineStart.UNDISPATCHED) {
             try {
                 awaitCancellation()
             } finally {
-                if (!finished.get() && runtime.available) WhisperNative.nativeCancel()
+                if (!finished.get() && runtime.available) WhisperNative.nativeCancel(ticket)
             }
         }
         try {
-            block().also { ensureActive() }
+            block(ticket).also { ensureActive() }
         } finally {
             finished.set(true)
             watcher.cancel()
