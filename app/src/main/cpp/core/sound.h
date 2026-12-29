@@ -42,12 +42,21 @@ bool hard_of_hearing(const std::vector<Span> & plain, const std::vector<Span> & 
 
 // Of what the detector hears only with help, `voices` without those `known` to it as the
 // sound is: what lies within two seconds of the moments in which it is sure of a voice,
-// where it is sure of one moment in four at least and that voice stands `db` above the
-// noise next to it. The end of a sentence is fainter than its middle, and the detector is
-// less sure of it. But turned up, it does not let go of a noise for as long as the noise
-// lasts, so how long it hears somebody says little. Every talk is asked by itself, and a
-// long one in parts: the voices that were known do not speak for what was added next to
-// them, and one talk can go on from a quiet room into a loud one.
+// whatever lies in between. The end of a sentence is fainter than its middle, and the
+// detector is less sure of it.
+// But turned up, it does not let go of a noise for as long as the noise lasts, so how long
+// it hears somebody says little. The moments it is sure of are one talk as long as no five
+// seconds pass without one. A talk is given when the detector is sure of a second of it in
+// all, of one moment in four in which somebody talks (of a pause, a second counts, and
+// under a known voice there is none), and when that voice stands `db` above the noise next
+// to it. Where a known voice or a moment without anybody divides a talk, each side is
+// asked by itself: one that is clear of the noise is given, one that is in it is left out,
+// and one of which the detector is not sure enough goes with the talk as a whole. A talk
+// and a side of it that are longer than half a minute are asked in equal parts of half a
+// minute at most, each by most of its moments: somebody can go on from a quiet room into a
+// loud one. The voices that were known do not speak for what is heard next to them. And
+// less than a second of a voice is not left out between what is given and a known voice,
+// the place where nobody is heard any more, or what else is given.
 std::vector<Span> clear_of_noise(const std::vector<Span> & voices, const std::vector<Span> & known, const float * each,
                                  const float * chance, int64_t moments, float db);
 

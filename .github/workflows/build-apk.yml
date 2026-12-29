@@ -65,6 +65,9 @@ jobs:
           core=app/src/main/cpp/core
           g++ -std=c++17 -O1 -Wall -Wextra -Werror -I "$core" app/src/main/cpp/tests/sound_test.cpp "$core"/sound.cpp -o sound_test
           ./sound_test
+          # Once more with every read and write watched: a step past the end of a recording fails here.
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$core" app/src/main/cpp/tests/sound_test.cpp "$core"/sound.cpp -o sound_test_watched
+          ./sound_test_watched > /dev/null
 
       # The unit tests need no native code.
       - name: Unit tests

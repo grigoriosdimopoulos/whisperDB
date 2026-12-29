@@ -15,8 +15,10 @@ constexpr int64_t kFewSure = 31;          // a second of that says nothing about
 constexpr int kNear = 78;                 // moments on each side in which a quiet one is looked for: 2.5 s
 constexpr int64_t kBeside = 62;           // moments kept on each side of those in which the detector is sure: two seconds
 constexpr int64_t kApart = 156;           // moments without a sure one after which another talk begins: five seconds
+constexpr int64_t kLeast = kApart - 2 * kBeside;  // moments of a voice that are left out at least, or none: a second
 constexpr int64_t kLong = 938;            // moments of one talk that are asked together at most: half a minute
-constexpr int64_t kOften = 4;             // of the moments of a talk, the detector is sure of one in so many at least
+constexpr int64_t kOften = 4;             // of the moments in which somebody talks, the detector is sure of one in so many at least
+constexpr int64_t kPause = 31;            // moments of a pause that count among them: a second
 constexpr float kAboveQuiet = 6.3f;       // 8 dB over the quiet moments of the recording: something sounds
 constexpr float kHot[] = {0.04f, 0.16f};  // loud moments at -14 dB and at -8 dB: there the detector hears best
 constexpr float kMostGain = 1e8f;         // 80 dB
@@ -187,55 +189,202 @@ std::vector<Span> outside(const std::vector<Span> & all, const std::vector<Span>
 
 std::vector<Span> clear_of_noise(const std::vector<Span> & voices, const std::vector<Span> & known, const float * each,
                                  const float * chance, int64_t moments, float db) {
-    std::vector<Span> clear;
+    const size_t all = (size_t) std::max<int64_t>(0, moments);
+    // The moments in which the detector is sure of a voice it did not know, and for each
+    // the piece of sound between known voices that it lies in. The moments of the known
+    // voices do not count: they would speak for whatever is heard next to them.
+    std::vector<float> sure(all, 0.0f);
+    std::vector<int> piece_of(all, -1);
+    int pieces = 0;
     for (const Span & piece : outside(voices, known)) {
-        // The moments [first, last] of it, in all of which somebody may be talking: is the
-        // detector sure of a voice there, and does it stand clear of the noise?
-        const auto ask = [&](int64_t first, int64_t last) {
-            const Room room = among_voices(each, chance, moments, first, last + 1);
-            // Sure of a voice: for a second in all, and not just for a moment now and then.
-            if (room.voice == 0 || room.sure * kOften < room.moments || room.drowned(db)) {
-                return;
+        const int64_t end = std::min(moments, piece.end / kMoment);
+        for (int64_t m = std::max<int64_t>(0, (piece.begin + kMoment - 1) / kMoment); m < end; ++m) {
+            piece_of[(size_t) m] = pieces;
+            if (chance[m] >= kSure && !is_silent(each[m])) {
+                sure[(size_t) m] = chance[m];
             }
-            const Span part{std::max(piece.begin, (first - kBeside) * kMoment), std::min(piece.end, (last + 1 + kBeside) * kMoment)};
-            if (!clear.empty() && part.begin <= clear.back().end) {
-                clear.back().end = std::max(clear.back().end, part.end);
-            } else {
-                clear.push_back(part);
-            }
-        };
-        // One talk: the moments in which the detector is sure, as long as it is not unsure
-        // for more than five seconds in between. So what is left out between two talks is a
-        // second at least: to cut less than that out of a talk only breaks it. A long one is
-        // asked in equal parts of half a minute at most: it may have begun in a quiet room
-        // and gone on in a loud one.
-        const auto talk = [&](int64_t first, int64_t last) {
-            const int64_t parts = (last - first) / kLong + 1;
-            for (int64_t p = 0; p < parts; ++p) {
-                ask(first + (last + 1 - first) * p / parts, first + (last + 1 - first) * (p + 1) / parts - 1);
-            }
-        };
-        int64_t first = -1;
-        int64_t last = -1;
-        const int64_t end = std::min(moments, (piece.end + kMoment - 1) / kMoment);
-        for (int64_t m = std::max<int64_t>(0, piece.begin / kMoment); m < end; ++m) {
-            if (chance[m] < kSure || is_silent(each[m])) {
-                continue;
-            }
-            if (first >= 0 && m - last > kApart) {
-                talk(first, last);
-                first = -1;
-            }
-            if (first < 0) {
-                first = m;
-            }
-            last = m;
         }
-        if (first >= 0) {
-            talk(first, last);
+        ++pieces;
+    }
+    // Under a known voice somebody talks: those moments are no pause.
+    std::vector<char> taken(all, 0);
+    for (const Span & old : known) {
+        const int64_t end = std::min(moments, (old.end + kMoment - 1) / kMoment);
+        for (int64_t m = std::max<int64_t>(0, old.begin / kMoment); m < end; ++m) {
+            taken[(size_t) m] = 1;
         }
     }
-    return clear;
+    // The moments [first, last]: is the detector sure of a voice there, and does it stand
+    // clear of the noise?
+    enum { kNoTalk, kInNoise, kClear };
+    const auto judge = [&](int64_t first, int64_t last) {
+        // In how many of them somebody talks, for all the detector knows: of a pause, a
+        // second counts. Whoever speaks slowly is not less of a voice for that. A pause
+        // that began before these moments has counted there.
+        int64_t talking = 0;
+        int64_t pause = 0;
+        for (int64_t m = first - 1; m >= 0 && pause <= kPause && sure[(size_t) m] == 0; --m) {
+            pause += !taken[(size_t) m];
+        }
+        for (int64_t m = first; m <= last; ++m) {
+            if (taken[(size_t) m]) {
+                continue;
+            }
+            pause = sure[(size_t) m] > 0 ? 0 : pause + 1;
+            talking += pause <= kPause;
+        }
+        const Room room = among_voices(each, sure.data(), moments, first, last + 1);
+        // Sure of a voice: for a second in all, and not just for a moment now and then.
+        if (room.voice == 0 || room.sure * kOften < talking) {
+            return (int) kNoTalk;
+        }
+        return (int) (room.drowned(db) ? kInNoise : kClear);
+    };
+    // What lies within two seconds of them is wanted, from the first to the last.
+    std::vector<Span> wanted;
+    const auto want = [&](int64_t first, int64_t last) {
+        wanted.push_back(Span{(first - kBeside) * kMoment, (last + 1 + kBeside) * kMoment});
+    };
+    // Moments that are longer than half a minute are asked in equal parts of half a minute
+    // at most: the number of parts, and the first moment of each.
+    const auto parts_of = [](int64_t first, int64_t last) { return (last - first) / kLong + 1; };
+    const auto part = [](int64_t first, int64_t last, int64_t parts, int64_t p) { return first + (last + 1 - first) * p / parts; };
+    // One talk: the moments in which the detector is sure, as long as no five seconds pass
+    // without one, whatever lies in between: a pause, a known voice, a moment in which it
+    // hears nobody. So what is left out between two talks is a second at least.
+    // Where it reaches over more than one piece of sound, each side is asked by itself: a
+    // talk in a quiet room is not lost with the noisy one after it, and a noisy one is not
+    // carried in by the quiet one before it. A side of which the detector is not sure
+    // enough by itself goes with the talk as a whole: a short answer, the fainter end of
+    // a sentence. A talk and a side that are longer than half a minute are asked in parts,
+    // each by most of its moments: somebody may have begun in a quiet room and gone on in
+    // a loud one.
+    struct Side {
+        int64_t first;
+        int64_t last;
+        int piece;
+    };
+    std::vector<Side> sides;
+    std::vector<int> whole;  // every part of the talk as a whole: clear of the noise? -1 when not asked yet
+    const auto talk = [&](int64_t first, int64_t last) {
+        const int64_t parts = parts_of(first, last);
+        whole.assign((size_t) parts, -1);
+        sides.clear();
+        for (int64_t m = first; m <= last; ++m) {
+            if (sure[(size_t) m] == 0) {
+                continue;
+            }
+            if (sides.empty() || piece_of[(size_t) m] != sides.back().piece) {
+                sides.push_back(Side{m, m, piece_of[(size_t) m]});
+            }
+            sides.back().last = m;
+        }
+        // What is given without a break is wanted in one: from the first sure moment to the last.
+        int64_t from = -1;
+        int64_t to = -1;
+        const auto say = [&](int64_t lo, int64_t hi, bool given) {
+            while (lo <= hi && sure[(size_t) lo] == 0) {
+                ++lo;
+            }
+            while (hi >= lo && sure[(size_t) hi] == 0) {
+                --hi;
+            }
+            if (lo > hi) {
+                return;
+            }
+            if (given) {
+                from = from < 0 ? lo : from;
+                to = hi;
+            } else if (from >= 0) {
+                want(from, to);
+                from = -1;
+            }
+        };
+        for (const Side & side : sides) {
+            const int64_t cuts = parts_of(side.first, side.last);
+            for (int64_t c = 0; c < cuts; ++c) {
+                const int64_t lo = part(side.first, side.last, cuts, c);
+                const int64_t hi = part(side.first, side.last, cuts, c + 1) - 1;
+                const int own = judge(lo, hi);
+                if (own != kNoTalk) {
+                    say(lo, hi, own == kClear);
+                    continue;
+                }
+                // Not sure enough of it by itself: each part of the talk speaks for what it holds of it.
+                for (int64_t p = 0; p < parts; ++p) {
+                    const int64_t begin = part(first, last, parts, p);
+                    const int64_t end = part(first, last, parts, p + 1) - 1;
+                    if (end < lo || begin > hi) {
+                        continue;
+                    }
+                    if (whole[(size_t) p] < 0) {
+                        whole[(size_t) p] = judge(begin, end) == kClear;
+                    }
+                    say(std::max(lo, begin), std::min(hi, end), whole[(size_t) p] == 1);
+                }
+            }
+        }
+        if (from >= 0) {
+            want(from, to);
+        }
+    };
+    int64_t first = -1;
+    int64_t last = -1;
+    for (int64_t m = 0; m < moments; ++m) {
+        if (sure[(size_t) m] == 0) {
+            continue;
+        }
+        if (first >= 0 && m - last > kApart) {
+            talk(first, last);
+            first = -1;
+        }
+        if (first < 0) {
+            first = m;
+        }
+        last = m;
+    }
+    if (first >= 0) {
+        talk(first, last);
+    }
+    // Of what is wanted, only what the detector hears with help. And less than a second of
+    // a voice is not left out next to it, up to a known voice, to where nobody is heard or
+    // to what else is given: to cut that little out of a talk only breaks it.
+    std::vector<Span> given;
+    size_t w = 0;
+    for (const Span & voice : voices) {
+        while (w < wanted.size() && wanted[w].end <= voice.begin) {
+            ++w;
+        }
+        for (size_t i = w; i < wanted.size() && wanted[i].begin < voice.end; ++i) {
+            Span part{std::max(wanted[i].begin, voice.begin), std::min(wanted[i].end, voice.end)};
+            // The known voice that begins last before the part does, and the one that ends first after it.
+            const auto after = std::upper_bound(known.begin(), known.end(), part.begin,
+                                                [](int64_t at, const Span & old) { return at < old.begin; });
+            if (after == known.begin() || (after - 1)->end <= part.begin) {
+                int64_t edge = after == known.begin() ? voice.begin : std::max(voice.begin, (after - 1)->end);
+                if (!given.empty()) {
+                    edge = std::max(edge, given.back().end);
+                }
+                if (part.begin - edge < kLeast * kMoment) {
+                    part.begin = edge;
+                }
+            }
+            const auto next = std::lower_bound(known.begin(), known.end(), part.end,
+                                               [](const Span & old, int64_t at) { return old.end < at; });
+            if (next == known.end() || next->begin >= part.end) {
+                const int64_t edge = next == known.end() ? voice.end : std::min(voice.end, next->begin);
+                if (edge - part.end < kLeast * kMoment) {
+                    part.end = edge;
+                }
+            }
+            if (!given.empty() && part.begin <= given.back().end) {
+                given.back().end = std::max(given.back().end, part.end);
+            } else {
+                given.push_back(part);
+            }
+        }
+    }
+    return outside(given, known);
 }
 
 bool is_silent(float loud) {
