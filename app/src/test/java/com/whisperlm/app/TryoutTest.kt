@@ -24,9 +24,11 @@ import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.whisper.WhisperEngine
 import com.whisperlm.app.processing.KeepAlive
 import com.whisperlm.app.processing.Tryout
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -66,11 +68,29 @@ class TryoutTest {
     @After fun stop() = scope.cancel()
 
     /** Every start of the app has a new one. */
-    private fun tryout(): Tryout {
+    private fun tryout(importer: ModelImporter = ModelImporter(store, awake, scope)): Tryout {
         val runtime = NativeRuntime(context, files)
         val guard = CrashGuard(context)
         val llm = LlmEngine(runtime, store, settings, GpuProbe(context), keepAlive, guard, awake)
-        return Tryout(context, scope, WhisperEngine(runtime, store, files), llm, ModelImporter(store, awake, scope), store, settings, notes, files, keepAlive, guard)
+        return Tryout(context, scope, WhisperEngine(runtime, store, files), llm, importer, store, settings, notes, files, keepAlive, guard)
+    }
+
+    /** A Whisper model of this [name] whose copy into the app does not end before somebody says so. */
+    private fun slowly(name: String, until: CountDownLatch): Uri {
+        val uri = Uri.parse("content://chosen.test/$name")
+        val whisper = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN).putInt(0x67676d6c).putInt(51_866).array()
+        var opened = 0
+        shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
+            // The first look tells what kind of file it is. The copy comes after it.
+            val copy = opened++ > 0
+            object : ByteArrayInputStream(whisper) {
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (copy) until.await()
+                    return super.read(b, off, len)
+                }
+            }
+        }
+        return uri
     }
 
     /** Whisper models that hear equally well, each a little larger than the one before. The one that comes last is in use, as every file is that has just come. */
@@ -125,9 +145,26 @@ class TryoutTest {
         assertEquals(Trial(end = End.Fatal) to "b.bin", notes.of("b.bin").trial to inUse())
         // One that failed may work by now, and one that nobody has tried is not known at all.
         notes.tried("b.bin", Trial(end = End.Unreadable))
+        assertTrue(!tryout.justFailed(ear("b.bin")))
         assertEquals(broken, tryout.of(ear("b.bin"), again = false))
         assertEquals(broken to "a.bin", notes.of("b.bin").trial to inUse())
         assertEquals(broken, tryout.of(ear("a.bin"), again = false))
+        // One that failed a moment ago would only fail once more, before every conversation that waits: the note is believed.
+        notes.tried("b.bin", Trial(end = End.Unreadable))
+        assertTrue(tryout.justFailed(ear("b.bin")))
+        assertEquals("No new trial has taken place", Trial(end = End.Unreadable), tryout.of(ear("b.bin"), again = false))
+        // Until somebody chooses it again, or a new round of conversations begins. The other one is still believed to have failed.
+        tryout.afresh(ear("b.bin"))
+        assertTrue(!tryout.justFailed(ear("b.bin")) && tryout.justFailed(ear("a.bin")))
+        assertEquals(broken, tryout.of(ear("b.bin"), again = false))
+        tryout.afresh()
+        assertTrue(!tryout.justFailed(ear("a.bin")) && !tryout.justFailed(ear("b.bin")))
+        // And a file that comes under its name is another model.
+        tryout.of(ear("a.bin"))
+        assertTrue(tryout.justFailed(ear("a.bin")))
+        delay(20)
+        bring("a.bin")
+        assertTrue(!tryout.justFailed(ear("a.bin")))
 
         // A file that somebody deleted meanwhile takes no note with it: one that comes under its name may be another.
         notes.forget("a.bin")
@@ -135,6 +172,23 @@ class TryoutTest {
         gone.file.delete()
         tryout.of(gone)
         assertNull(notes.of("a.bin").trial)
+    }
+
+    @Test fun whoeverIsNotDoneInTimeIsTooSlowForThisPhone() = runBlocking {
+        bring("a.bin", "b.bin")
+        val tryout = tryout()
+        val slow = Trial(end = End.Slow)
+        // No time at all: nobody is done in that.
+        tryout.limitMs = 0
+        assertEquals(slow, tryout.of(ear("b.bin")))
+        assertEquals("It gives way like any other that does not work here", slow to "a.bin", notes.of("b.bin").trial to inUse())
+        assertNull(tryout.running.value)
+        // Minutes are not spent on it a second time unasked: whoever only needs to know believes the note.
+        tryout.limitMs = Tryout.LIMIT_MS
+        assertEquals(slow, tryout.of(ear("b.bin"), again = false))
+        // Whoever asks gets a new trial. Here nothing can listen, and that is found out at once.
+        assertEquals(broken, tryout.of(ear("b.bin")))
+        assertEquals(broken, notes.of("b.bin").trial)
     }
 
     @Test fun aTrialThatEndedTheAppIsKnownTheNextTime() = runBlocking {
@@ -178,5 +232,30 @@ class TryoutTest {
         store.activate(ModelKind.Speech, "b.bin")
         tryout.welcome(model)
         assertEquals("b.bin", inUse())
+    }
+
+    @Test fun whoLeftWhileAnotherFileWasCopiedIsWaitedForOnceMore() = runBlocking {
+        bring("a.bin", "b.bin")
+        val importer = ModelImporter(store, awake, scope)
+        val tryout = tryout(importer)
+        val model = ear("b.bin")
+        onScreen(true)
+        // The next file is on its way while this one is welcomed. A trial next to the copy would say little about its pace.
+        val copied = CountDownLatch(1)
+        importer.add(listOf(slowly("c.bin", copied)))
+        withTimeout(10_000) { importer.state.first { it?.copying == true } }
+        val welcome = scope.launch { tryout.welcome(model) }
+        delay(3_000)
+        assertTrue(welcome.isActive && notes.of("b.bin").trial == null)
+        // Somebody goes to fetch one more, and then the copy ends.
+        onScreen(false)
+        copied.countDown()
+        withTimeout(10_000) { importer.state.first { it?.copying == false } }
+        assertEquals(true, importer.state.value?.arrived)
+        delay(1_000)
+        assertTrue("Not behind somebody's back, however long the trial has waited", welcome.isActive && notes.of("b.bin").trial == null)
+        onScreen(true)
+        withTimeout(30_000) { welcome.join() }
+        assertEquals(broken, notes.of("b.bin").trial)
     }
 }

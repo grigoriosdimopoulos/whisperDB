@@ -47,6 +47,18 @@ bool all_numbers(const float * values, size_t count) {
     return largest != kExponent;
 }
 
+// Takes out what was computed for a tensor, and says whether these are all numbers.
+//
+// The result of the last multiplication alone does not show that. Before ggml multiplies with
+// a packed matrix it packs what it is given, and on the processors of phones that packing
+// makes zeros of what is no number: what comes out are numbers again, all alike. So whoever
+// asks looks at what goes into that multiplication as well.
+bool numbers_of(ggml_tensor * tensor, std::vector<float> & values) {
+    values.resize((size_t) ggml_nelements(tensor));
+    ggml_backend_tensor_get(tensor, values.data(), 0, values.size() * sizeof(float));
+    return all_numbers(values.data(), values.size());
+}
+
 struct FreeGguf {
     void operator()(gguf_context * g) const { gguf_free(g); }
 };
@@ -909,6 +921,7 @@ bool CohereModel::Impl::listen(const float * pcm, int64_t count) {
             ggml_build_forward_expand(graph, edge_logits);
         }
     }
+    ggml_set_output(x);  // looked at below, see numbers_of()
     enc_out = ggml_mul_mat(c, bridge, rms(c, x, enc_norm, s.enc_eps));  // [decoder width, steps]
     ggml_set_output(enc_out);
     ggml_build_forward_expand(graph, enc_out);
@@ -953,9 +966,8 @@ bool CohereModel::Impl::listen(const float * pcm, int64_t count) {
     std::for_each(cross_k.begin(), cross_k.end(), detach);
     std::for_each(cross_v.begin(), cross_v.end(), detach);
 
-    std::vector<float> heard((size_t) steps * (size_t) s.dec_width);
-    ggml_backend_tensor_get(enc_out, heard.data(), 0, heard.size() * sizeof(float));
-    if (!all_numbers(heard.data(), heard.size())) {
+    std::vector<float> heard;
+    if (!numbers_of(x, heard) || !numbers_of(enc_out, heard)) {
         MLOGE("what was heard are no numbers");
         broken = true;
         steps = 0;
@@ -1047,6 +1059,7 @@ bool CohereModel::Impl::step(const std::vector<Cell> & cells, int first_row, std
             x = ggml_add(c, x, ggml_mul_mat(c, b.down, h));
         }
     }
+    ggml_set_output(x);  // looked at below, see numbers_of()
     ggml_tensor * out = ggml_mul_mat(c, head, rms(c, x, dec_norm, s.dec_eps));  // [vocabulary, n]
     ggml_set_output(out);
     ggml_build_forward_expand(graph, out);
@@ -1074,9 +1087,8 @@ bool CohereModel::Impl::step(const std::vector<Cell> & cells, int first_row, std
     if (ggml_backend_graph_compute(backend.get(), graph) != GGML_STATUS_SUCCESS || stopped()) {
         return false;
     }
-    logits.resize((size_t) s.vocabulary * (size_t) n);
-    ggml_backend_tensor_get(out, logits.data(), 0, logits.size() * sizeof(float));
-    if (!all_numbers(logits.data(), logits.size())) {
+    std::vector<float> inside;
+    if (!numbers_of(x, inside) || !numbers_of(out, logits)) {
         MLOGE("what is to be written are no numbers");
         broken = true;
         return false;

@@ -538,6 +538,7 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
                                 progress?.trying == true && progress.untried -> "Το ${progress.ear} δεν έχει δείξει ακόμα ότι δουλεύει σε αυτό το κινητό. Του δίνω πρώτα τρεις έτοιμες προτάσεις, μισό λεπτό δουλειά."
                                 progress?.trying == true -> "Το ${progress.ear} δεν έγραψε ούτε λέξη. Του δίνω τρεις έτοιμες προτάσεις, να δω αν δουλεύει σε αυτό το κινητό."
                                 progress?.after != null -> "Το ${progress.after} δεν έγραψε τίποτα. Τώρα την ακούει το ${progress.ear}."
+                                progress?.instead != null -> "Το ${progress.instead} δεν δουλεύει σε αυτό το κινητό. Την ακούει το ${progress.ear}."
                                 old -> "Το κείμενο από κάτω είναι το παλιό. Θα το αλλάξω όταν τελειώσω."
                                 progress?.again == true -> "Με την πρώτη δεν ξεχώρισα λόγια. Τώρα ακούω κάθε δευτερόλεπτό της."
                                 voices > 0 -> "Άκουσα ${Format.count(voices, "φωνή", "φωνές")}. Μπορείς να φύγεις από εδώ, συνεχίζω."

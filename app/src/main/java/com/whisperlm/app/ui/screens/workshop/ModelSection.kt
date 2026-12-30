@@ -134,9 +134,11 @@ fun ModelSection(
     var before by rememberSaveable { mutableStateOf<String?>(null) }
     val visited = before?.split('/')?.let { was -> own.all { it.name in was } } == true
     LaunchedEffect(visited) { if (!visited) before = null }
+    // A file may come in the place of one that is here, under the same name. Once a copy begins, the step has been taken.
+    LaunchedEffect(busy) { if (busy) before = null }
     val known = remember(own) { own.associateWith { Recommended.of(it) } }
-    // What is on the phone already is not offered again.
-    val missing = Recommended.of(kind).filter { it !in known.values }
+    // What is on the phone already is not offered again, unless the advice under it is to fetch its file once more.
+    val missing = Recommended.of(kind).filter { option -> own.none { known[it] == option && !fetchAgain(notes[it.name]?.trial, it.sharp) } }
     val (leading, others) = missing.partition { if (foreign && kind == ModelKind.Speech) it.whisper else it.first }
     val offered = leading.isNotEmpty() || (more && others.isNotEmpty())
     val errors = { model: Recommended? -> model?.errors.takeUnless { foreign } }
@@ -299,13 +301,20 @@ internal fun paceInWords(seconds: Int): String = "Εδώ θέλει " + when {
     else -> Format.length(seconds * 1000L)
 } + " για κάθε λεπτό που ακούει"
 
+/** Whether a trial ended in a way that another copy of the file may mend: not when the phone is not enough for the model. */
+internal fun fetchAgain(trial: Trial?, sharp: Boolean): Boolean = trial != null && trial.failed(sharp) && !trial.tooMuch
+
+/** What the app does with a model that is too much for the phone, and the way out of it. */
+private const val NOT_BEFORE_A_TRIAL = " Όσο υπάρχει άλλο μοντέλο ακοής, δεν του δίνω συνομιλία πριν περάσει τη δοκιμή («Δοκιμή ξανά»)."
+
 /** What came of a trial. Only a model that is known to be good at Greek is judged by it. */
 internal fun trialInWords(trial: Trial, sharp: Boolean): String = when (trial.end) {
     Trial.End.Done -> "Στη δοκιμή έγραψε σωστά ${trial.right} από τις ${Trial.WORDS} λέξεις" +
         if (trial.failed(sharp)) ". Δεν δουλεύει σωστά σε αυτό το κινητό: κατέβασε ξανά το αρχείο του, ή διάλεξε άλλο." else ""
     Trial.End.Unreadable -> "Το αρχείο του δεν διαβάζεται, μάλλον δεν κατέβηκε ολόκληρο. Κατέβασέ το ξανά."
     Trial.End.Broken -> "Σταμάτησε από σφάλμα. Κατέβασε ξανά το αρχείο του, ή διάλεξε άλλο."
-    Trial.End.Fatal -> "Όσο άκουγε, η εφαρμογή έκλεισε απότομα. Μάλλον δεν του φτάνει η μνήμη του κινητού: διάλεξε ένα μικρότερο."
+    Trial.End.Fatal -> "Όσο άκουγε, η εφαρμογή έκλεισε απότομα. Μάλλον δεν του φτάνει η μνήμη του κινητού: διάλεξε ένα μικρότερο.$NOT_BEFORE_A_TRIAL"
+    Trial.End.Slow -> "Η δοκιμή του κράτησε πάνω από πέντε λεπτά και τη σταμάτησα. Είναι πολύ αργό για αυτό το κινητό: διάλεξε άλλο.$NOT_BEFORE_A_TRIAL"
 }
 
 /** A cell that is awake or asleep. */

@@ -14,6 +14,7 @@ import com.whisperlm.app.core.database.MnemeDatabase
 import com.whisperlm.app.core.database.PersonEntity
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.core.settings.AppSettings
+import com.whisperlm.app.core.settings.EarNote
 import com.whisperlm.app.core.settings.EarNotes
 import com.whisperlm.app.data.DialogueRepository
 import com.whisperlm.app.data.ProcessedDialogue
@@ -685,12 +686,19 @@ class HearingTest {
         val old = written("ggml-base.bin")
         val all = small + large + old
         val models = listOf(onThePhone("large.gguf", 1_404_711_296), onThePhone("nano.gguf", 334_728_224), onThePhone("ggml-base.bin", 59_707_625))
-        fun using(name: String?, language: String = "el", among: List<Dialogue> = all) = writtenWorse(among, models.map { it.copy(active = it.name == name) }, language)
+        fun using(name: String?, language: String = "el", among: List<Dialogue> = all, notes: Map<String, EarNote> = emptyMap()) =
+            writtenWorse(among, models.map { it.copy(active = it.name == name) }, language, notes)
         assertEquals((small + old).map { it.id }, using("large.gguf"))
         assertEquals(listOf(old.id), using("nano.gguf"))
         assertTrue(using("ggml-base.bin").isEmpty() && using(null).isEmpty())
+        // One that does not work on this phone would write nothing better, whatever went wrong: under it stands what to do.
+        for (failed in listOf(Trial(0, 7), Trial(end = Trial.End.Broken), Trial(end = Trial.End.Fatal), Trial(end = Trial.End.Slow))) {
+            assertTrue("$failed", using("large.gguf", notes = mapOf("large.gguf" to EarNote(trial = failed))).isEmpty())
+        }
+        val others = mapOf("large.gguf" to EarNote(trial = Trial(38, 40)), "nano.gguf" to EarNote(trial = Trial(end = Trial.End.Fatal)))
+        assertEquals("What is noted about another one changes nothing", (small + old).map { it.id }, using("large.gguf", notes = others))
         // A file that is no longer on the phone is judged by its name.
-        assertEquals((small + old).map { it.id }, writtenWorse(all, listOf(onThePhone("large.gguf", 1_404_711_296, active = true)), "el"))
+        assertEquals((small + old).map { it.id }, writtenWorse(all, listOf(onThePhone("large.gguf", 1_404_711_296, active = true)), "el", emptyMap()))
         // What is waiting, is being listened to again, has failed or has no sound left is not offered.
         val busy = listOf(old.copy(state = DialogueState.Waiting), old.copy(state = DialogueState.Again), old.copy(state = DialogueState.Failed), old.copy(audioFile = null))
         assertTrue(using("large.gguf", among = busy).isEmpty())
@@ -699,7 +707,7 @@ class HearingTest {
         assertEquals(listOf(listOf(old.id), emptyList(), listOf(old.id), listOf(old.id)), listOf(0, Recommended.LARGE, Recommended.NANO, Recommended.WHISPER).map { using("large.gguf", among = inVain(it)) })
         assertEquals(listOf(listOf(old.id), emptyList(), emptyList(), listOf(old.id)), listOf(0, Recommended.LARGE, Recommended.NANO, Recommended.WHISPER).map { using("nano.gguf", among = inVain(it)) })
         // A mind in use is no ear.
-        assertTrue(writtenWorse(all, models + ModelFile(ModelKind.Chat, File("gemma-3-1b-it-qat-Q4_0.gguf"), true), "el").isEmpty())
+        assertTrue(writtenWorse(all, models + ModelFile(ModelKind.Chat, File("gemma-3-1b-it-qat-Q4_0.gguf"), true), "el", emptyMap()).isEmpty())
 
         // The better ears for Greek do not know every language. Where one of the others is spoken, nothing is offered to them,
         assertTrue(using("large.gguf", "sq").isEmpty() && using("nano.gguf", "tr").isEmpty())

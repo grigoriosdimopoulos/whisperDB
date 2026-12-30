@@ -237,6 +237,11 @@ class ScreensTest {
                 rule.mainClock.advanceTimeBy(1_500)
                 says("Το Cohere Transcribe 2 δεν έγραψε τίποτα. Τώρα την ακούει το Cohere Transcribe 2 Nano.")
                 says("Γράφω όσα ειπώθηκαν… 35%")
+                // One that was not asked at all, because it does not work here, is not said to have written nothing.
+                progress = Progress(Stage.Words, 0.35f, voices = 2, instead = "Cohere Transcribe 2", ear = "Cohere Transcribe 2 Nano")
+                rule.mainClock.advanceTimeBy(1_500)
+                says("Το Cohere Transcribe 2 δεν δουλεύει σε αυτό το κινητό. Την ακούει το Cohere Transcribe 2 Nano.")
+                says("δεν έγραψε τίποτα", times = 0)
             },
         ) {
             DialogueContent(DialogueView(Sample.dialogues[1], progress = progress), mutableStateOf(PlaybackState(File("a"), false, 0, 372_000)), null, DialogueActions())
@@ -392,6 +397,10 @@ class ScreensTest {
             "workshop-trying",
             then = {
                 says("Όσο άκουγε, η εφαρμογή έκλεισε απότομα. Μάλλον δεν του φτάνει η μνήμη του κινητού")
+                // What the app does about it, and the way out, stand where the reason stands.
+                says("Όσο υπάρχει άλλο μοντέλο ακοής, δεν του δίνω συνομιλία πριν περάσει τη δοκιμή («Δοκιμή ξανά»).")
+                // Another copy of its file would not mend that: it is not offered for download once more.
+                says("Cohere Transcribe 2 · 1,4\u00A0GB", times = 0)
                 says("Ακούει τρεις έτοιμες προτάσεις…")
                 // One at a time: until it is over, no other trial begins, and the app says why. A touch does not choose the model either.
                 rule.onNodeWithText("Δοκιμή ξανά").performSemanticsAction(SemanticsActions.OnClick)
@@ -410,6 +419,18 @@ class ScreensTest {
                 )
             }
         }
+    }
+
+    /** The file of one of them is damaged: under it stands that it has to be fetched again, and the way to it is offered once more. */
+    @Test fun workshopDamaged() = shot(
+        "workshop-damaged",
+        then = {
+            says("Το αρχείο του δεν διαβάζεται, μάλλον δεν κατέβηκε ολόκληρο. Κατέβασέ το ξανά.")
+            says("Cohere Transcribe 2 · 1,4\u00A0GB")
+            says("Cohere Transcribe 2 Nano · 335", times = 0)
+        },
+    ) {
+        WorkshopContent(workshop.copy(models = both, notes = mapOf("cohere-transcribe-2.0-Q4_K_M.gguf" to EarNote(trial = Trial(end = Trial.End.Unreadable)))), withTrial, WorkshopActions())
     }
 
     /** A language that only Whisper knows: it is the one that is offered first, and nothing is said about mistakes that were counted in Greek. */

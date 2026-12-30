@@ -20,6 +20,7 @@ import com.whisperlm.app.ml.whisper.WhisperEngine
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -64,6 +65,9 @@ class Tryout @Inject constructor(
     val running: StateFlow<Trying?> = _running
     private val turn = Mutex()
 
+    /** The hearing models whose trial has failed a moment ago, with the times of their files. See [justFailed]. */
+    private val failures = ConcurrentHashMap<String, Long>()
+
     /** A trial that brought down the whole app could not say so itself. */
     private val lastTime = scope.launch {
         runCatching {
@@ -98,14 +102,17 @@ class Tryout @Inject constructor(
     /** A model that has just arrived is tried at once, but not next to other work: that would say little about its pace, and disturb the measuring of a new mind. */
     suspend fun welcome(model: ModelFile) {
         delay(2_000)
-        // Only before somebody's eyes: what begins while the app is not on the screen may not ask Android for time. The four
-        // minutes below would also pass while the app stands still. Whoever does not come back leaves the trial to the first conversation.
-        while (!keepAlive.inFront) delay(2_000)
-        if (!model.file.exists() || notes.of(model.name).trial != null) return
-        withTimeoutOrNull(PATIENCE_MS) {
-            combine(importer.state, llm.testingGpu, llm.answering) { coming, testing, answering -> coming?.copying != true && !testing && !answering }.first { it }
-            start(model)?.join()
-        }
+        do {
+            // Only before somebody's eyes: what begins while the app is not on the screen may not ask Android for time. The four
+            // minutes below would also pass while the app stands still. Whoever does not come back leaves the trial to the first conversation.
+            while (!keepAlive.inFront) delay(2_000)
+            if (!model.file.exists() || notes.of(model.name).trial != null) return
+            withTimeoutOrNull(PATIENCE_MS) {
+                combine(importer.state, llm.testingGpu, llm.answering) { coming, testing, answering -> coming?.copying != true && !testing && !answering }.first { it }
+            } ?: return
+            // Somebody may have left while the other work went on: then it waits for them once more.
+        } while (!keepAlive.inFront)
+        withTimeoutOrNull(PATIENCE_MS) { start(model)?.join() }
     }
 
     /**
@@ -118,7 +125,7 @@ class Tryout @Inject constructor(
     suspend fun of(model: ModelFile, again: Boolean = true): Trial = turn.withLock {
         lastTime.join()
         // Somebody else may have found it out while this one waited for its turn.
-        if (!again) notes.of(model.name).trial?.takeIf { !it.failed(model.sharp) || it.end == Trial.End.Fatal }?.let { return@withLock it }
+        if (!again) notes.of(model.name).trial?.takeIf { !it.failed(model.sharp) || it.tooMuch || justFailed(model) }?.let { return@withLock it }
         _running.value = Trying(model.name)
         try {
             val stamp = model.file.lastModified()
@@ -129,13 +136,29 @@ class Tryout @Inject constructor(
             // Somebody may have deleted it meanwhile, or put another file in its place. The note would be taken for one about that.
             if (stamp != 0L && model.file.lastModified() == stamp) {
                 notes.tried(model.name, trial)
-                if (trial.failed(model.sharp)) replace(model)
+                if (trial.failed(model.sharp)) {
+                    failures[model.name] = stamp
+                    replace(model)
+                } else {
+                    failures -= model.name
+                }
             }
             trial
         } finally {
             guard.end(CrashGuard.Work.Trying)
             _running.value = null
         }
+    }
+
+    /**
+     * Whether its trial has failed since the last [afresh]. One that failed long ago may work by now, and is tried again
+     * before it listens; one that failed a moment ago would only fail once more, before every conversation that waits.
+     */
+    fun justFailed(model: ModelFile): Boolean = failures[model.name]?.let { it == model.file.lastModified() } == true
+
+    /** From here on those that failed may work again: a new round of conversations begins, or somebody has chosen this [model] once more. */
+    fun afresh(model: ModelFile? = null) {
+        if (model == null) failures.clear() else failures -= model.name
     }
 
     /** A hearing model that does not work on this phone. The next best one that may work is in use from now on. */
@@ -155,17 +178,21 @@ class Tryout @Inject constructor(
     private suspend fun hearingModels(): List<ModelFile> = models.models.first().filter { it.kind == ModelKind.Speech }
 
     private suspend fun listen(model: ModelFile, audio: File): Trial = try {
-        val transcript = whisper.transcribe(
-            audio, "el", emptyList(),
-            object : WhisperEngine.Listener {
-                override fun onProgress(fraction: Float) {
-                    _running.value = Trying(model.name, fraction)
-                }
+        // Twenty seconds of sound take a model that is of use here less than a minute. One that is still at it after
+        // five would need more than half a day for an hour of conversation, and nobody is to wait for the end of that.
+        val transcript = withTimeoutOrNull(limitMs) {
+            whisper.transcribe(
+                audio, "el", emptyList(),
+                object : WhisperEngine.Listener {
+                    override fun onProgress(fraction: Float) {
+                        _running.value = Trying(model.name, fraction)
+                    }
 
-                override fun onSegment(segment: TranscriptSegment) = Unit
-            },
-            model.file,
-        )
+                    override fun onSegment(segment: TranscriptSegment) = Unit
+                },
+                model.file,
+            )
+        } ?: return Trial(end = Trial.End.Slow)
         notes.heard(model.name, transcript.heard)
         Trial.of(transcript.segments.joinToString(" ") { it.text })
     } catch (e: CancellationException) {
@@ -176,7 +203,13 @@ class Tryout @Inject constructor(
         Trial(end = if (e is DeadModelException && e.unreadable) Trial.End.Unreadable else Trial.End.Broken)
     }
 
-    private companion object {
-        const val PATIENCE_MS = 240_000L
+    /** How long a trial may take before it is stopped. */
+    @Volatile internal var limitMs = LIMIT_MS
+
+    companion object {
+        private const val PATIENCE_MS = 240_000L
+
+        /** Fifteen times the length of the recording: a model that slow needs fifteen hours for one of conversation. */
+        const val LIMIT_MS = 300_000L
     }
 }

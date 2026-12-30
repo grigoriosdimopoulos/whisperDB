@@ -46,9 +46,11 @@ data class Room(val recordings: Long, val models: Long, val free: Long)
  * The conversations that the hearing model in use would write better than they are, see [Recommended.betters], where
  * [language] is spoken. What such a model has listened to in vain is not offered a second time: either its name stands
  * at the conversation, or how well it hears is noted there next to the weaker model that wrote the text in its place.
+ * One of which the [notes] say that it does not work on this phone would write nothing better.
  */
-internal fun writtenWorse(all: List<Dialogue>, models: List<ModelFile>, language: String): List<Long> {
+internal fun writtenWorse(all: List<Dialogue>, models: List<ModelFile>, language: String, notes: Map<String, EarNote>): List<Long> {
     val ear = models.firstOrNull { it.kind == ModelKind.Speech && it.active } ?: return emptyList()
+    if (notes[ear.name]?.trial?.failed(ear.sharp) == true) return emptyList()
     val inVain = { dialogue: Dialogue -> (dialogue.heard?.inVain ?: 0) in 1..Recommended.rank(ear) }
     return all.filter { it.state == DialogueState.Ready && it.audioFile != null && Recommended.betters(ear, it.ear, it.language, language) && !inVain(it) }.map { it.id }
 }
@@ -93,7 +95,7 @@ class WorkshopModel @Inject constructor(
     }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** Conversations that could be written down better than they are: a hearing model wrote them that hears worse than the one in use. */
-    val dull: StateFlow<List<Long>> = combine(dialogues.dialogues, store.models, settings.settings) { all, models, chosen -> writtenWorse(all, models, chosen.language) }
+    val dull: StateFlow<List<Long>> = combine(dialogues.dialogues, store.models, settings.settings, ears.all) { all, models, chosen, notes -> writtenWorse(all, models, chosen.language, notes) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** What this phone has found out about each hearing model, by the name of its file. */

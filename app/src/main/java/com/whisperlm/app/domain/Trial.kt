@@ -22,7 +22,13 @@ data class Trial(val right: Int = 0, val written: Int = 0, val end: End = End.Do
 
         /** The app came to a bad end with it. As a rule the memory of the phone was not enough. */
         Fatal,
+
+        /** It had not come to the end of twenty seconds of sound when minutes had passed, and was stopped. */
+        Slow,
     }
+
+    /** This phone is not enough for it. Asking it once more would cost as much again, so nobody does that unasked. */
+    val tooMuch: Boolean get() = end == End.Fatal || end == End.Slow
 
     /**
      * Something is broken, the file or the way it is computed here. The [sharp] models know Greek well and write

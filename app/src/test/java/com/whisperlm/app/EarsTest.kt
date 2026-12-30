@@ -15,7 +15,10 @@ import com.whisperlm.app.ml.whisper.Transcript
 import com.whisperlm.app.ml.whisper.TranscriptSegment
 import com.whisperlm.app.ml.whisper.Word
 import com.whisperlm.app.processing.Relay
+import com.whisperlm.app.processing.Tryout
 import com.whisperlm.app.processing.capable
+import com.whisperlm.app.ui.screens.dialogue.listensNext
+import com.whisperlm.app.ui.screens.workshop.fetchAgain
 import com.whisperlm.app.ui.screens.workshop.trialInWords
 import java.io.File
 import java.nio.ByteBuffer
@@ -74,6 +77,23 @@ class EarsTest {
         assertEquals("Στη δοκιμή έγραψε σωστά 3 από τις 39 λέξεις", trialInWords(Trial(3, 9), sharp = false))
         assertTrue(trialInWords(Trial(3, 9), sharp = true).startsWith("Στη δοκιμή έγραψε σωστά 3 από τις 39 λέξεις. Δεν δουλεύει σωστά σε αυτό το κινητό"))
         assertEquals("Each end has words of its own", End.entries.size, End.entries.map { trialInWords(Trial(end = it), sharp = true) }.toSet().size)
+        assertEquals("What the phone is not enough for", listOf(End.Fatal, End.Slow), End.entries.filter { Trial(end = it).tooMuch })
+        assertTrue("The words say the time that the app allows", "${Tryout.LIMIT_MS / 60_000}" == "5" && "πέντε λεπτά" in trialInWords(Trial(end = End.Slow), sharp = false))
+        assertTrue("What the app does about it stands where the reason stands", listOf(End.Fatal, End.Slow).all { "δεν του δίνω συνομιλία πριν περάσει τη δοκιμή («Δοκιμή ξανά»)" in trialInWords(Trial(end = it), sharp = true) })
+        // Another copy of the file mends what may be the fault of the file, and nothing else.
+        assertEquals("Also where it ran to its end and wrote other words", listOf(End.Done, End.Unreadable, End.Broken), End.entries.filter { fetchAgain(Trial(end = it), sharp = true) })
+        assertTrue(fetchAgain(Trial(3, 9), sharp = true) && !fetchAgain(Trial(3, 9), sharp = false) && !fetchAgain(Trial(38, 40), sharp = true) && !fetchAgain(null, sharp = true))
+    }
+
+    @Test fun nobodyIsPromisedAModelThatMayNotListen() {
+        val here = listOf(large, nano)
+        assertEquals("Cohere Transcribe 2", listensNext(here, emptyMap()))
+        assertEquals("Cohere Transcribe 2", listensNext(here, mapOf(large.name to EarNote(trial = Trial(38, 40)), nano.name to EarNote(trial = Trial(end = End.Fatal)))))
+        // It is tried first, or passed over while there is another one: who listens then is not known beforehand.
+        for (failed in listOf(Trial(0, 7), Trial(end = End.Broken), Trial(end = End.Fatal), Trial(end = End.Slow))) {
+            assertNull("$failed", listensNext(here, mapOf(large.name to EarNote(trial = failed))))
+        }
+        assertNull("None is in use", listensNext(listOf(nano), emptyMap()))
     }
 
     @Test fun aTrialIsReadAsItWasWritten() {
@@ -100,6 +120,9 @@ class EarsTest {
         assertEquals(listOf(large, whisper), left(nano to Trial(0, 0)))
         assertEquals("What was too much for the memory says something about the larger ones as well", listOf(nano), left(whisper to Trial(end = End.Fatal)))
         assertTrue(left(nano to Trial(end = End.Fatal)).isEmpty())
+        assertEquals("A trial of its own that it passed says more about a model than its size", listOf(large, nano), left(whisper to Trial(end = End.Fatal), large to Trial(38, 40)))
+        assertEquals(listOf(large), left(nano to Trial(end = End.Fatal), large to Trial(38, 40)))
+        assertEquals("What was too slow says nothing about the others: a larger file may be of a quicker kind", listOf(large, nano), left(whisper to Trial(end = End.Slow)))
         assertEquals("Notes about a file that is gone hold nobody back", all, capable(all, mapOf("gone.gguf" to EarNote(trial = Trial(end = End.Fatal)))))
     }
 
@@ -124,6 +147,9 @@ class EarsTest {
     // Who listens
 
     private val listened = mutableListOf<Pair<String, String?>>()
+
+    /** Who listened in the place of one that was passed over, and of whom. */
+    private val inPlace = mutableListOf<Pair<String, String>>()
     private val tried = mutableListOf<String>()
     private val retired = mutableListOf<Pair<String, Trial>>()
 
@@ -134,21 +160,28 @@ class EarsTest {
 
     /**
      * Lets the models listen one after the other, each as [does] says. Without a word in [trials], nobody can tell
-     * whether a model works. Those that have [written] on this phone are not asked about a trial before they listen,
-     * and the files of those that are [gone] have just been deleted.
+     * whether a model works. As in the app, those that have [written] on this phone are not asked about a trial before
+     * they listen, and a Whisper only when there is a note about it. The files of those that are [gone] have just been
+     * deleted, those of [goneSince] while they listened. The first one is [alone] when no other model on the phone may
+     * work, whoever else is among [ears].
      */
     private suspend fun relay(
-        vararg ears: ModelFile, trials: Map<ModelFile, Trial> = emptyMap(), written: Set<ModelFile> = emptySet(), gone: Set<ModelFile> = emptySet(), does: (ModelFile) -> Transcript,
+        vararg ears: ModelFile, trials: Map<ModelFile, Trial> = emptyMap(), written: Set<ModelFile> = emptySet(), gone: Set<ModelFile> = emptySet(),
+        goneSince: Set<ModelFile> = emptySet(), alone: Boolean = ears.size == 1, does: (ModelFile) -> Transcript,
     ): Transcript {
-        listOf(listened, tried, retired).forEach { it.clear() }
+        listOf(listened, inPlace, tried, retired).forEach { it.clear() }
         return Relay(
-            listen = { ear, after -> listened += ear.name to after?.name; does(ear) },
+            listen = { ear, after, instead ->
+                listened += ear.name to after?.name
+                if (instead != null) inPlace += ear.name to instead.name
+                does(ear)
+            },
             trial = { ear, before ->
-                if (ear in gone) throw NoModelException("x")
-                if (before && ear in written) null else trials[ear].also { tried += if (before) first(ear) else ear.name }
+                if (ear in gone || !before && ear in goneSince) throw NoModelException("x")
+                if (before && ear in written || !ear.sharp && ear !in trials) null else trials[ear].also { tried += if (before) first(ear) else ear.name }
             },
             retire = { ear, trial -> retired += ear.name to trial },
-        ).run(ears.toList())
+        ).run(ears.toList(), alone)
     }
 
     private fun names(vararg ears: ModelFile) = ears.map { it.name }
@@ -171,7 +204,7 @@ class EarsTest {
         // It does not: that takes half a minute, where it would have listened to all of it in vain, or written other words than were said.
         val transcript = relay(large, nano, trials = mapOf(large to Trial(0, 7), nano to works)) { wrote(it) }
         assertEquals("It never listened, so it did not listen in vain", nano.name to 0, transcript.ear to transcript.heard?.inVain)
-        assertEquals(listOf(nano.name to large.name), listened)
+        assertEquals("Nor is it said of it that it wrote nothing", listOf(nano.name to null) to listOf(nano.name to large.name), listened to inPlace)
         assertEquals(listOf(large.name to Trial(0, 7)), retired)
         assertEquals(listOf(first(large), first(nano)), tried)
         // There is no other one: that is said at once, and not after an hour.
@@ -184,9 +217,24 @@ class EarsTest {
         assertEquals(names(nano) to listOf(large.name to Trial(end = End.Fatal)), listened.map { it.first } to retired)
         assertEquals(large.name, relay(large, trials = mapOf(large to Trial(end = End.Fatal))) { wrote(it) }.ear)
         assertTrue(retired.isEmpty())
-        // The trial says too little about a small Whisper.
+        // The same goes for one that was stopped because its trial took minutes: slow words are better than none.
+        relay(large, nano, trials = mapOf(large to Trial(end = End.Slow))) { wrote(it) }
+        assertEquals(names(nano) to listOf(large.name to Trial(end = End.Slow)), listened.map { it.first } to retired)
+        assertEquals(large.name, relay(large, trials = mapOf(large to Trial(end = End.Slow))) { wrote(it) }.ear)
+        assertTrue(retired.isEmpty())
+        // Another one may be on the phone without being among those that listen: it would not better the text that is there.
+        for (tooMuch in listOf(End.Fatal, End.Slow)) {
+            val refused = runCatching { relay(large, trials = mapOf(large to Trial(end = tooMuch)), alone = false) { wrote(it) } }.exceptionOrNull()
+            assertTrue(refused.toString(), refused is Complaint && "δεν δουλεύει σε αυτό το κινητό" in refused.message!!)
+            assertEquals(emptyList<String>() to listOf(large.name to Trial(end = tooMuch)), listened.map { it.first } to retired)
+        }
+        // The words of a trial say too little about a small Whisper, but how the trial ended counts for it as for the others.
         assertEquals(whisper.name, relay(whisper, nano, trials = mapOf(whisper to Trial(0, 0))) { wrote(it) }.ear)
-        assertTrue(tried.isEmpty())
+        assertEquals(listOf(first(whisper)) to 0, tried to retired.size)
+        relay(whisper, nano, trials = mapOf(whisper to Trial(end = End.Fatal))) { wrote(it) }
+        assertEquals(names(nano) to listOf(whisper.name to Trial(end = End.Fatal)), listened.map { it.first } to retired)
+        assertEquals(whisper.name, relay(whisper, nano) { wrote(it) }.ear)
+        assertTrue("Nobody asks one of which nothing is noted", tried.isEmpty())
     }
 
     @Test fun whenOneWritesNothingTheNextOneListens() = runTest {
@@ -203,7 +251,7 @@ class EarsTest {
         // It has written here before, so it listens. Now it gives nothing, and the trial shows why.
         val transcript = relay(large, nano, trials = mapOf(large to Trial(0, 0)), written = setOf(large)) { wrote(it, words = if (it == nano) 7 else 0) }
         assertEquals(nano.name to 0, transcript.ear to transcript.heard?.inVain)
-        assertEquals(names(large, nano), listened.map { it.first })
+        assertEquals("It did listen, and wrote nothing", listOf(large.name to null, nano.name to large.name) to 0, listened to inPlace.size)
         assertEquals(listOf(large.name to Trial(0, 0)), retired)
         // There is no other one. Then this is what went wrong, and not that nobody spoke.
         val complaint = runCatching { relay(large, trials = mapOf(large to Trial(0, 0)), written = setOf(large)) { wrote(it, words = 0) } }.exceptionOrNull()
@@ -241,6 +289,7 @@ class EarsTest {
             val transcript = relay(large, nano, written = setOf(large, nano)) { if (it == large) throw DeadModelException("x", unreadable) else wrote(it) }
             assertEquals(nano.name to 0, transcript.ear to transcript.heard?.inVain)
             assertEquals(listOf(large.name to Trial(end = end)), retired)
+            assertEquals("It was asked, and gave nothing", listOf(large.name to null, nano.name to large.name) to 0, listened to inPlace.size)
             assertTrue("There is nothing left to try", tried.isEmpty())
         }
         // Something else went wrong. Only a trial tells whether the model is to blame.
@@ -267,5 +316,17 @@ class EarsTest {
         assertEquals(whisper.name, relay(large, nano, whisper, written = setOf(large), gone = setOf(nano)) { wrote(it, words = if (it == whisper) 2 else 0) }.ear)
         assertEquals(names(large, whisper) to 0, listened.map { it.first } to retired.size)
         assertTrue(runCatching { relay { wrote(it) } }.exceptionOrNull() is NoModelException)
+
+        // Or it goes while it is asked what its silence was worth. That of a stand-in sends nobody back to the start:
+        // the others go on, and what the first one found stands.
+        val kept = relay(large, nano, whisper, trials = mapOf(large to works), written = setOf(large, nano), goneSince = setOf(nano)) { wrote(it, words = 0) }
+        assertEquals(large.name to names(large, nano, whisper), kept.ear to listened.map { it.first })
+        assertEquals("Nobody knows what the silence of a file was worth that is not there any more", listOf(large.name, large.name), listened.drop(1).map { it.second })
+        relay(large, nano, trials = mapOf(large to works), written = setOf(large, nano), goneSince = setOf(nano)) { if (it == nano) throw Complaint("Κάτι") else wrote(it, words = 0) }
+        assertEquals(names(large, nano) to 0, listened.map { it.first } to retired.size)
+        // That of the model in use lets the recording wait for whatever comes, as before.
+        assertTrue(runCatching { relay(large, nano, goneSince = setOf(large)) { wrote(it, words = 0) } }.exceptionOrNull() is NoModelException)
+        assertTrue(runCatching { relay(large, nano, goneSince = setOf(large)) { throw Complaint("Κάτι") } }.exceptionOrNull() is NoModelException)
+        assertEquals(1, listened.size)
     }
 }

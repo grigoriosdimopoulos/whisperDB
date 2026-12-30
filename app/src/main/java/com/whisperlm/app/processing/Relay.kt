@@ -20,31 +20,41 @@ import kotlinx.coroutines.CancellationException
  * never be found out by its silence. One that gave nothing is asked about its trial once more. Whoever fails does
  * not work here, whatever the reason is, and is taken out of use.
  *
- * @property listen lets a model write the recording down; `after` is the one before it that gave nothing
+ * @property listen lets a model write the recording down; `after` is the one before it that listened and gave
+ *   nothing, `instead` the one before it that was not asked because it does not work here
  * @property trial what a model made of the recording with the known words, now or an earlier time; null when nobody
  *   can tell, or when nobody needs to ask: `before` it listens, what it has written here speaks for it
  * @property retire this model does not work here
  */
 internal class Relay(
-    private val listen: suspend (ear: ModelFile, after: ModelFile?) -> Transcript,
+    private val listen: suspend (ear: ModelFile, after: ModelFile?, instead: ModelFile?) -> Transcript,
     private val trial: suspend (ear: ModelFile, before: Boolean) -> Trial?,
     private val retire: suspend (ear: ModelFile, trial: Trial) -> Unit,
 ) {
-    /** @param ears in the order in which they are asked */
-    suspend fun run(ears: List<ModelFile>): Transcript {
+    /**
+     * @param ears in the order in which they are asked
+     * @param alone no other hearing model on this phone may work and knows the language that is spoken. That is more
+     *   than the first of them being the only one in [ears]: others are left out when they would not better the text that is there
+     */
+    suspend fun run(ears: List<ModelFile>, alone: Boolean): Transcript {
         // What the first one said that works and found no words, and what went wrong first.
         var silence: Pair<ModelFile, Transcript>? = null
         var failure: Exception? = null
+        // The last one that listened and gave nothing, and the last one that was passed over.
+        var inVain: ModelFile? = null
+        var passedOver: ModelFile? = null
         for ((i, ear) in ears.withIndex()) {
             val transcript = try {
-                // One that has brought the app down is asked all the same when there is no other: whoever counts the deaths puts an end to that.
-                val unfit = failed(ear, before = true)?.takeIf { it.end != Trial.End.Fatal || ears.size > 1 }
+                // One that is too much for the phone is asked all the same when there is no other: a slow one still writes, and
+                // whoever counts the deaths puts an end to one that brings the app down.
+                val unfit = failed(ear, before = true)?.takeIf { !it.tooMuch || !alone }
                 if (unfit != null) {
                     if (failure == null) failure = doesNotWork(ear)
                     retire(ear, unfit)
+                    passedOver = ear
                     continue
                 }
-                listen(ear, ears.getOrNull(i - 1))
+                listen(ear, inVain, passedOver)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NoModelException) {
@@ -54,10 +64,16 @@ internal class Relay(
             } catch (e: DeadModelException) {
                 if (failure == null) failure = e
                 retire(ear, Trial(end = if (e.unreadable) Trial.End.Unreadable else Trial.End.Broken))
+                inVain = ear
                 continue
             } catch (e: Exception) {
                 if (failure == null) failure = e
-                failed(ear, before = false)?.let { retire(ear, it) }
+                try {
+                    failed(ear, before = false)?.let { retire(ear, it) }
+                } catch (gone: NoModelException) {
+                    if (i == 0) throw gone
+                }
+                inVain = ear
                 continue
             }
             if (transcript.segments.isNotEmpty()) {
@@ -67,7 +83,14 @@ internal class Relay(
             val heard = transcript.heard
             // Without any sound, there is nothing to find out about the model either.
             if (heard == null || heard.mute) return silence?.second ?: transcript
-            val bad = failed(ear, before = false)
+            val bad = try {
+                failed(ear, before = false)
+            } catch (gone: NoModelException) {
+                // A stand-in that went while it was asked about its silence: nobody knows what that silence was worth.
+                if (i == 0) throw gone
+                continue
+            }
+            inVain = ear
             if (bad != null) {
                 if (failure == null) failure = doesNotWork(ear)
                 retire(ear, bad)
@@ -79,8 +102,8 @@ internal class Relay(
         return silence?.second ?: throw failure ?: NoModelException("Δεν έχει οριστεί μοντέλο ακοής.")
     }
 
-    /** Its trial, if that shows that it does not work. A small Whisper knows too little Greek for the trial to show anything. */
-    private suspend fun failed(ear: ModelFile, before: Boolean): Trial? = if (ear.sharp) trial(ear, before)?.takeIf { it.failed(sharp = true) } else null
+    /** Its trial, if that shows that it does not work. */
+    private suspend fun failed(ear: ModelFile, before: Boolean): Trial? = trial(ear, before)?.takeIf { it.failed(ear.sharp) }
 
     private fun doesNotWork(ear: ModelFile) =
         Complaint("Το ${Recommended.title(ear)} δεν δουλεύει σε αυτό το κινητό. Στο Εργαστήριον γράφω από κάτω του τι πήγε στραβά, και εκεί θα βρεις άλλο μοντέλο ακοής.")
@@ -88,10 +111,11 @@ internal class Relay(
 
 /**
  * Those among some hearing models that may work on this phone, as far as it has found out: none whose trial has
- * failed, and none that is at least as large as one that was too much for the memory.
+ * failed, and none that is at least as large as one that was too much for the memory. A trial of its own that it
+ * has passed says more about a model than the size of its file.
  */
 internal fun capable(ears: List<ModelFile>, notes: Map<String, EarNote>): List<ModelFile> {
     val trials = ears.associateWith { notes[it.name]?.trial }
     val tooMuch = ears.filter { trials[it]?.end == Trial.End.Fatal }.minOfOrNull { it.sizeBytes } ?: Long.MAX_VALUE
-    return ears.filter { it.sizeBytes < tooMuch && trials[it]?.failed(it.sharp) != true }
+    return ears.filter { ear -> trials[ear]?.let { !it.failed(ear.sharp) } ?: (ear.sizeBytes < tooMuch) }
 }

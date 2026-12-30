@@ -76,6 +76,8 @@ data class Progress(
     /** What the hearing model is called that listened before this one and gave nothing, and [ear] what this one is called. */
     val after: String? = null,
     val ear: String? = null,
+    /** What the hearing model is called that was not asked, because it does not work on this phone: [ear] listens in its place. */
+    val instead: String? = null,
     /** The hearing model is being tried with words that the app knows: because it has written nothing, or, when it is [untried], before it is given the recording at all. */
     val trying: Boolean = false,
     val untried: Boolean = false,
@@ -137,6 +139,8 @@ class Processor @Inject constructor(
             var before = false
             // A file that is brought once more is another one, whatever its name: the first may have been damaged.
             models.models.map { list -> list.firstOrNull { it.kind == ModelKind.Speech && it.active } }.distinctUntilChangedBy { it?.run { file to file.lastModified() } }.collect { model ->
+                // Whoever chooses one again that has just failed its trial wants it tried once more.
+                if (model != null) tryout.afresh(model)
                 if (before && model != null) {
                     spare(model)
                     // The model may have been what was wrong.
@@ -196,6 +200,8 @@ class Processor @Inject constructor(
     private suspend fun work() {
         val next = suspend { dialogues.waiting().filter { it !in abandoned } }
         if (next().isNotEmpty() && hearingModelReady(next())) {
+            // A model that failed its trial some time ago may work by now. One that fails in this round is not tried for every conversation of it.
+            tryout.afresh()
             keepAlive.whileWorking {
                 while (true) {
                     val waiting = next()
@@ -224,6 +230,8 @@ class Processor @Inject constructor(
         // Somebody may have taken it back since it was seen waiting.
         if (dialogue.state != DialogueEntity.STATE_WAITING && dialogue.state != DialogueEntity.STATE_AGAIN) return
         val job = currentCoroutineContext().job
+        // The hearing models that are asked to listen, with the times of their files.
+        var asked: Map<String, Long>? = null
         try {
             // What a trial did to the app the last time is known before anybody is asked to listen.
             tryout.settled()
@@ -279,14 +287,20 @@ class Processor @Inject constructor(
                     report(id, soFar)
                 }
             }
-            val ears = whoListens(dialogue)
+            val (ears, alone) = whoListens(dialogue)
             // What comes of it is said of the files that are there now. One that goes in the meantime, or gives its name to another file, is not judged by it.
             val stamps = ears.associate { it.name to it.file.lastModified() }
+            asked = stamps
             fun gone(ear: ModelFile) = ear.file.lastModified() != stamps[ear.name]
+            // From here on it is being written down, also while a model is passed over that nobody tries: [spare] leaves it to those that were asked.
+            report(id, soFar)
             val transcript = Relay(
-                listen = { ear, after ->
+                listen = { ear, after, instead ->
                     if (!ear.file.exists()) throw NoModelException(GONE)
-                    soFar = Progress(Stage.Words, voices = diarization.voices.size, after = after?.let { Recommended.title(it) }, ear = Recommended.title(ear))
+                    soFar = Progress(
+                        Stage.Words, voices = diarization.voices.size, after = after?.let { Recommended.title(it) }, ear = Recommended.title(ear),
+                        instead = instead?.let { Recommended.title(it) },
+                    )
                     report(id, soFar)
                     guard.begin(CrashGuard.Work.Hearing, ear.name)
                     val transcript = try {
@@ -306,8 +320,13 @@ class Processor @Inject constructor(
                     if (!ear.file.exists()) throw NoModelException(GONE)
                     val noted = notes.of(ear.name).trial
                     when {
-                        // One that has worked is not tried again, and one that has brought the whole app down had better not be.
-                        noted != null && (!noted.failed(ear.sharp) || noted.end == Trial.End.Fatal) -> noted
+                        // One that has worked is not tried again, and one that has brought the whole app down, or took minutes over it, had better not be.
+                        noted != null && (!noted.failed(ear.sharp) || noted.tooMuch) -> noted
+                        // It failed a moment ago, for a conversation before this one, and nothing has changed since.
+                        noted != null && tryout.justFailed(ear) -> noted
+                        // A small Whisper knows too little Greek for the words of a trial to show anything. It is asked for one
+                        // only where a note says that it did not work: it may have been another file then, or another day.
+                        !ear.sharp && noted == null -> null
                         // What it has written on this phone speaks for it, until it gives nothing.
                         before && noted == null && dialogues.hasTextBy(ear.name) -> null
                         else -> {
@@ -324,7 +343,7 @@ class Processor @Inject constructor(
                     }
                 },
                 retire = { ear, trial -> if (!gone(ear)) tryout.retire(ear, trial) },
-            ).run(ears)
+            ).run(ears, alone)
             val lines = Aligner.align(transcript.segments, diarization.turns)
             report(id, Progress(Stage.Storing, 1f, lines, diarization.voices.size))
             withContext(NonCancellable) {
@@ -345,6 +364,9 @@ class Processor @Inject constructor(
             // Somebody has just deleted it. This one waits for its turn like the others, with whatever model there is then.
         } catch (e: Exception) {
             if (id in abandoned) return
+            // A hearing model that has come into use while the others were at it was not asked, and nobody takes up a failed
+            // conversation after that: this one waits for its turn once more, and that model is the first to listen.
+            if (anotherHasCome(asked, dialogue)) return
             _errors.update { it + (id to e.inWords("Κάτι πήγε στραβά.")) }
             dialogues.markFailed(id)
         } finally {
@@ -356,16 +378,31 @@ class Processor @Inject constructor(
     /**
      * The hearing models that may listen to a conversation, in the order in which they are asked: the one in use, and
      * the others on the phone, for when it gives nothing. Where there is a text already, only those that would better it.
+     * With them, whether the one in use is alone: no other one on the phone may work and knows the language that is
+     * spoken. Such a one need not be among those that listen to this conversation.
      */
-    private suspend fun whoListens(dialogue: DialogueEntity): List<ModelFile> {
+    private suspend fun whoListens(dialogue: DialogueEntity): Pair<List<ModelFile>, Boolean> {
         val all = hearingModels()
         val first = all.firstOrNull { it.active } ?: throw NoModelException("Δεν έχει οριστεί μοντέλο ακοής.")
         val spoken = settings.current().language
-        val written = dialogues.hasText(dialogue.id)
-        val others = capable(all, notes.all.first()).filter {
-            it != first && if (written) Recommended.betters(it, dialogue.ear, dialogue.language, spoken) else !it.sharp || spoken in Recommended.SHARP_LANGUAGES
-        }
-        return listOf(first) + others.sortedWith(ModelStore.bestFirst(spoken))
+        val fit = capable(all, notes.all.first()).filter { it != first && (!it.sharp || spoken in Recommended.SHARP_LANGUAGES) }
+        val others = if (dialogues.hasText(dialogue.id)) fit.filter { Recommended.betters(it, dialogue.ear, dialogue.language, spoken) } else fit
+        return listOf(first) + others.sortedWith(ModelStore.bestFirst(spoken)) to fit.isEmpty()
+    }
+
+    /**
+     * Whether the hearing model in use is none of those that were [asked], and one that this conversation would be given
+     * to: it knows the language, and there is no text yet, or one that it would better. Such a model has arrived, or
+     * somebody has chosen it, while the others were at work. One that only took the place of a model that failed
+     * leaves a text as it is, as [spare] does.
+     */
+    private suspend fun anotherHasCome(asked: Map<String, Long>?, dialogue: DialogueEntity): Boolean {
+        asked ?: return false
+        val now = hearingModels().firstOrNull { it.active } ?: return false
+        if (asked[now.name] == now.file.lastModified()) return false
+        val spoken = settings.current().language
+        if (now.sharp && spoken !in Recommended.SHARP_LANGUAGES) return false
+        return !dialogues.hasText(dialogue.id) || Recommended.betters(now, dialogue.ear, dialogue.language, spoken)
     }
 
     /**

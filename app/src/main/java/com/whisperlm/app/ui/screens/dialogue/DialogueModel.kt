@@ -9,12 +9,15 @@ import com.whisperlm.app.core.audio.Player
 import com.whisperlm.app.core.audio.PlaybackState
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.core.settings.AppSettings
+import com.whisperlm.app.core.settings.EarNote
+import com.whisperlm.app.core.settings.EarNotes
 import com.whisperlm.app.data.DialogueRepository
 import com.whisperlm.app.data.PeopleRepository
 import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.Person
 import com.whisperlm.app.memory.Mnemosyne
+import com.whisperlm.app.ml.models.ModelFile
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.models.Recommended
@@ -50,6 +53,14 @@ class ReadingPlace {
     var arrived: Long? = null
 }
 
+/**
+ * What the hearing model is called that will listen when somebody asks for a conversation again: the one in use.
+ * Nothing is promised of one that is noted as not working on this phone: it is tried first, or passed over when
+ * there is another, and nobody can tell beforehand who listens then.
+ */
+internal fun listensNext(models: List<ModelFile>, notes: Map<String, EarNote>): String? =
+    models.firstOrNull { it.kind == ModelKind.Speech && it.active }?.takeIf { notes[it.name]?.trial?.failed(it.sharp) != true }?.let { Recommended.title(it) }
+
 @HiltViewModel(assistedFactory = DialogueModel.Factory::class)
 class DialogueModel @AssistedInject constructor(
     @Assisted private val id: Long,
@@ -62,6 +73,7 @@ class DialogueModel @AssistedInject constructor(
     private val mnemosyne: Mnemosyne,
     settings: AppSettings,
     models: ModelStore,
+    ears: EarNotes,
 ) : ViewModel() {
     @AssistedFactory
     interface Factory {
@@ -85,8 +97,8 @@ class DialogueModel @AssistedInject constructor(
     val sharpKnows: StateFlow<Boolean> = settings.settings.map { it.language in Recommended.SHARP_LANGUAGES }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
-    /** What the hearing model in use is called: the one that will listen when somebody asks for this conversation again. */
-    val hearsWith: StateFlow<String?> = models.models.map { all -> all.firstOrNull { it.kind == ModelKind.Speech && it.active }?.let { Recommended.title(it) } }
+    /** What the hearing model is called that will listen when somebody asks for this conversation again, see [listensNext]. */
+    val hearsWith: StateFlow<String?> = combine(models.models, ears.all) { all, notes -> listensNext(all, notes) }
         .flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** «Μήπως είναι η Μαρία;» for voices without a name. */
