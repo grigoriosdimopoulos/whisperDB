@@ -20,7 +20,8 @@ internal class Witness(val words: List<Word>, val say: Float)
  * That is less than letting them all write one text together, and there is a reason for it. Counted on Greek
  * recordings, from near and from far, an average of what two models expect next and a majority of two against one both
  * made more mistakes than the best model alone: the weaker ones overrule it where it is right. What can be gained this
- * way is little, too: about four of 421 mistakes, for the time of all of them.
+ * way is little, too: in 3828 words the large model made 281 mistakes with the small one and the brain in place of 285,
+ * and two small ones 432 in place of 440, for the time of all of them.
  *
  * @property weigh how likely the brain finds each of some texts after what was said before; null when there is no brain
  */
