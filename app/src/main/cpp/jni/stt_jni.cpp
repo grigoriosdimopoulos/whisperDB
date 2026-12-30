@@ -72,7 +72,7 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeMultilingual(JNIEnv *, jcl
     return engine().multilingual() ? JNI_TRUE : JNI_FALSE;
 }
 
-// Returns the detected language, "" when it was cancelled, null on failure.
+// Returns the detected language, "" when it was cancelled, "!" when the model does not work, null on any other failure.
 JNIEXPORT jbyteArray JNICALL
 Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, jclass, jbyteArray audio, jbyteArray vad,
                                                                   jbyteArray lexicon, jbyteArray language,
@@ -155,6 +155,9 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
     }
     if (r.cancelled) {
         return to_bytes(env, "");
+    }
+    if (r.broken) {
+        return to_bytes(env, "!");
     }
     if (!r.ok) {
         return nullptr;

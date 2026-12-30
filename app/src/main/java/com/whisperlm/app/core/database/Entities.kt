@@ -61,7 +61,7 @@ data class DialogueEntity(
     val state: Int = STATE_WAITING,
     /** Loudness over time, one byte per slice, drawn as the signal of the recording. */
     val waveform: ByteArray = ByteArray(0),
-    /** The file name of the hearing model that wrote it down, or of a sharper one that listened later and found nothing to write. */
+    /** The file name of the hearing model that wrote it down, or of a better one that listened later and found nothing to write. */
     @ColumnInfo(defaultValue = "") val ear: String = "",
     /** What became of the sound when it was written down, see Heard.encoded; empty for what an older version listened to. */
     @ColumnInfo(defaultValue = "") val heard: String = "",
@@ -80,7 +80,7 @@ data class DialogueEntity(
         const val STATE_READY = 1
         const val STATE_FAILED = 2
 
-        /** Written down, and to be listened to once more. The old text counts until there is a new one. */
+        /** Listened to, and to be listened to once more. The old text, if there is one, counts until there is a new one. */
         const val STATE_AGAIN = 3
     }
 }

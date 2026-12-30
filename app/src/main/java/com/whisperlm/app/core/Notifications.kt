@@ -73,7 +73,11 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
             .setContentTitle(
                 when (progress?.stage) {
                     Stage.Voices -> "Ξεχωρίζω τις φωνές"
-                    Stage.Words -> if (progress.again) "Ακούω ξανά ολόκληρη την ηχογράφηση" else "Γράφω όσα ειπώθηκαν"
+                    Stage.Words -> when {
+                        progress.trying -> "Δοκιμάζω το μοντέλο ακοής"
+                        progress.again -> "Ακούω ξανά ολόκληρη την ηχογράφηση"
+                        else -> "Γράφω όσα ειπώθηκαν"
+                    }
                     else -> "Σχηματίζεται ανάμνηση"
                 },
             )

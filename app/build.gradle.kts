@@ -31,8 +31,8 @@ android {
         applicationId = "com.mneme.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "2.2"
+        versionCode = 5
+        versionName = "2.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk { abiFilters += abi }
@@ -105,6 +105,8 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // A test compares the guide with what the app says about its models.
+        unitTests.all { it.inputs.file(rootProject.file("SETUP.md")).withPropertyName("guide").withPathSensitivity(PathSensitivity.NONE) }
     }
 
     lint {

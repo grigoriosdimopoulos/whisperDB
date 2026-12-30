@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.whisperlm.app.core.CrashGuard
 import com.whisperlm.app.core.CrashGuard.Work
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
@@ -22,8 +23,8 @@ class CrashGuardTest {
     /** Every start of the app has a new guard. */
     private val guard get() = CrashGuard(context)
 
-    private fun appEnds(reason: Int, process: String = context.packageName) {
-        val info = ApplicationExitInfoBuilder.newBuilder().setProcessName(process).setReason(reason).setTimestamp(System.currentTimeMillis()).build()
+    private fun appEnds(reason: Int, process: String = context.packageName, importance: Int = ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+        val info = ApplicationExitInfoBuilder.newBuilder().setProcessName(process).setReason(reason).setImportance(importance).setTimestamp(System.currentTimeMillis()).build()
         shadowOf(context.getSystemService(ActivityManager::class.java)).addApplicationExitInfo(info)
     }
 
@@ -44,6 +45,51 @@ class CrashGuardTest {
         assertEquals(1, guard.begin(Work.Listening, "7"))
         guard.end(Work.Listening)
         assertEquals(0, guard.begin(Work.Listening, "7"))
+    }
+
+    /** Whoever was at work when the app died cannot say so. It is told the next time, once. */
+    @Test fun theLastOneAtWorkIsNamedAfterwards() {
+        assertNull(guard.diedOf(Work.Hearing))
+        guard.begin(Work.Hearing, "large.gguf")
+        appEnds(ApplicationExitInfo.REASON_LOW_MEMORY)
+        assertNull("Somebody else was not", guard.diedOf(Work.Trying))
+        assertEquals("large.gguf", guard.diedOf(Work.Hearing))
+        assertNull(guard.diedOf(Work.Hearing))
+        // It had finished before.
+        guard.begin(Work.Hearing, "large.gguf")
+        guard.end(Work.Hearing)
+        appEnds(ApplicationExitInfo.REASON_CRASH_NATIVE)
+        assertNull(guard.diedOf(Work.Hearing))
+    }
+
+    @Test fun nobodyIsBlamedWhenTheAppWasClosed() {
+        guard.begin(Work.Trying, "large.gguf")
+        appEnds(ApplicationExitInfo.REASON_USER_REQUESTED)
+        assertNull(guard.diedOf(Work.Trying))
+    }
+
+    /** Android takes away what nobody looks at when it wants the room or the battery. That says nothing about the work. */
+    @Test fun whatAndroidTakesAwayInTheBackgroundIsNoDeath() {
+        val takenAway = listOf(ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE)
+        for (reason in takenAway) {
+            guard.begin(Work.Trying, "large.gguf")
+            appEnds(reason, importance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
+            assertNull("$reason", guard.diedOf(Work.Trying))
+        }
+        // On the screen, or with its notification up, the same end means that the work was too much.
+        for (reason in takenAway) {
+            for (importance in listOf(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND, ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE)) {
+                guard.begin(Work.Trying, "large.gguf")
+                appEnds(reason, importance = importance)
+                assertEquals("$reason $importance", "large.gguf", guard.diedOf(Work.Trying))
+            }
+        }
+    }
+
+    @Test fun aCrashIsOneWhereverTheAppWas() {
+        guard.begin(Work.Hearing, "large.gguf")
+        appEnds(ApplicationExitInfo.REASON_CRASH_NATIVE, importance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
+        assertEquals("large.gguf", guard.diedOf(Work.Hearing))
     }
 
     @Test fun closingTheAppIsNoCrash() {

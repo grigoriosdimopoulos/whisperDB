@@ -5,9 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.core.settings.AppSettings
+import com.whisperlm.app.core.settings.EarNote
+import com.whisperlm.app.core.settings.EarNotes
 import com.whisperlm.app.core.settings.GpuMode
 import com.whisperlm.app.core.settings.Settings
 import com.whisperlm.app.data.DialogueRepository
+import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.domain.DialogueState
 import com.whisperlm.app.ml.NativeRuntime
 import com.whisperlm.app.ml.llm.LlmEngine
@@ -18,8 +21,11 @@ import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.ml.models.ModelImporter
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.processing.KeepAlive
 import com.whisperlm.app.processing.Processor
+import com.whisperlm.app.processing.Trying
+import com.whisperlm.app.processing.Tryout
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +42,17 @@ import kotlinx.coroutines.launch
 /** How much room everything takes, in bytes. */
 data class Room(val recordings: Long, val models: Long, val free: Long)
 
+/**
+ * The conversations that the hearing model in use would write better than they are, see [Recommended.betters], where
+ * [language] is spoken. What such a model has listened to in vain is not offered a second time: either its name stands
+ * at the conversation, or how well it hears is noted there next to the weaker model that wrote the text in its place.
+ */
+internal fun writtenWorse(all: List<Dialogue>, models: List<ModelFile>, language: String): List<Long> {
+    val ear = models.firstOrNull { it.kind == ModelKind.Speech && it.active } ?: return emptyList()
+    val inVain = { dialogue: Dialogue -> (dialogue.heard?.inVain ?: 0) in 1..Recommended.rank(ear) }
+    return all.filter { it.state == DialogueState.Ready && it.audioFile != null && Recommended.betters(ear, it.ear, it.language, language) && !inVain(it) }.map { it.id }
+}
+
 @HiltViewModel
 class WorkshopModel @Inject constructor(
     private val store: ModelStore,
@@ -43,6 +60,8 @@ class WorkshopModel @Inject constructor(
     private val settings: AppSettings,
     private val llm: LlmEngine,
     private val listener: Processor,
+    private val tryout: Tryout,
+    ears: EarNotes,
     keepAlive: KeepAlive,
     dialogues: DialogueRepository,
     files: AppFiles,
@@ -54,8 +73,12 @@ class WorkshopModel @Inject constructor(
     val engine: StateFlow<LlmState> = llm.state
     val testingGpu: StateFlow<Boolean> = llm.testingGpu
 
-    /** True while a conversation is being written down. A measurement next to it would say nothing. */
-    val listening: StateFlow<Boolean> = keepAlive.busy
+    /** The hearing model that is being tried right now. */
+    val trying: StateFlow<Trying?> = tryout.running
+
+    /** True while a conversation is being written down. A measurement next to it would say nothing, and a trial would have to wait. */
+    val listening: StateFlow<Boolean> = combine(keepAlive.busy, tryout.running) { busy, trying -> busy && trying == null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), keepAlive.busy.value)
 
     /** What this phone measured about the active chat model. */
     val tuning: StateFlow<Tuning?> = settings.settings.map { it.chatModel }.flatMapLatest { name ->
@@ -69,11 +92,12 @@ class WorkshopModel @Inject constructor(
         Room(files.recordings.listFiles().orEmpty().sumOf { it.length() }, models.sumOf { it.sizeBytes }, files.models.usableSpace)
     }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** Conversations that could be written down better than they are. */
-    val dull: StateFlow<List<Long>> = combine(dialogues.dialogues, store.models) { all, models ->
-        if (models.none { it.kind == ModelKind.Speech && it.active && it.sharp }) return@combine emptyList()
-        all.filter { it.state == DialogueState.Ready && it.audioFile != null && !ModelStore.wasSharp(it.ear) }.map { it.id }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /** Conversations that could be written down better than they are: a hearing model wrote them that hears worse than the one in use. */
+    val dull: StateFlow<List<Long>> = combine(dialogues.dialogues, store.models, settings.settings) { all, models, chosen -> writtenWorse(all, models, chosen.language) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** What this phone has found out about each hearing model, by the name of its file. */
+    val notes: StateFlow<Map<String, EarNote>> = ears.all.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     val again: StateFlow<Int> = dialogues.dialogues.map { all -> all.count { it.state == DialogueState.Again } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
@@ -97,6 +121,10 @@ class WorkshopModel @Inject constructor(
             store.activate(model.kind, model.name)
             if (model.kind == ModelKind.Chat) llm.reload()
         }
+    }
+
+    fun tryOut(model: ModelFile) {
+        tryout.start(model)
     }
 
     fun delete(model: ModelFile) {

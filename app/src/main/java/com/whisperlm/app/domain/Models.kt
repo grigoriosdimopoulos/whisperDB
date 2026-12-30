@@ -37,7 +37,7 @@ data class Speaker(
 enum class DialogueState {
     Waiting, Ready, Failed,
 
-    /** It has a text, and is waiting for a better one. */
+    /** It was listened to, and waits for its turn once more. The text it has, if any, counts until then. */
     Again;
 
     val hasText: Boolean get() = this == Ready || this == Again
@@ -58,6 +58,10 @@ enum class DialogueState {
  * @param twice nothing was understood at first, so every second with a sound in it was listened to
  * @param noisy in most of it the noise is about as loud as the voices: there a model gets every third
  *   word wrong or worse, and Whisper is given only what the voice detector hears without help
+ * @param voicesMs how long this phone took to tell the voices apart, and [wordsMs] how long the hearing
+ *   model took to write the words down, without the time it took to read the model; 0 when nobody measured
+ * @param inVain another hearing model listened to it as well and gave nothing: how well that one hears,
+ *   as a rank of Recommended; 0 when there was none
  */
 data class Heard(
     val totalMs: Long,
@@ -72,12 +76,18 @@ data class Heard(
     val clear: Boolean,
     val twice: Boolean,
     val noisy: Boolean = false,
+    val voicesMs: Long = 0,
+    val wordsMs: Long = 0,
+    val inVain: Int = 0,
 ) {
     /** A file of zeros, a microphone that was shut off. */
     val mute: Boolean get() = totalMs > 0 && silentMs * 50 >= totalMs * 49
 
     /** All of it that has a sound was given to the model. */
     val whole: Boolean get() = listenedMs + silentMs + 3_000 >= totalMs
+
+    /** The detector heard somebody, if only with help. */
+    val voiced: Boolean get() = voiceMs >= 3_000
 
     /**
      * The detector is sure of voices in a good part of it, well above the noise, and the
@@ -88,6 +98,7 @@ data class Heard(
 
     fun encoded(): String = listOf(
         VERSION, totalMs, listenedMs, voiceMs, silentMs, pieces, wordless, words, quietDb, voiceDb, if (clear) 1 else 0, if (twice) 1 else 0, if (noisy) 1 else 0,
+        voicesMs, wordsMs, inVain,
     ).joinToString(" ")
 
     companion object {
@@ -100,11 +111,25 @@ data class Heard(
             numbers[7].toInt(), numbers[8].toInt(), numbers[9] != 0L, numbers[10] != 0L, numbers[11] != 0L,
         )
 
-        /** From the database; null for what an older version of the app wrote, or a newer one. */
+        /**
+         * From the database; null for what an older version of the app wrote, or a newer one.
+         * What the app itself has to add stands behind the numbers of the engine, and is missing in older ones.
+         */
         fun decode(text: String): Heard? {
             val numbers = text.split(' ').map { it.toLongOrNull() ?: return null }
-            return if (numbers.firstOrNull() != VERSION) null else of(numbers.drop(1).toLongArray())
+            if (numbers.firstOrNull() != VERSION) return null
+            return of(numbers.drop(1).toLongArray())?.copy(
+                voicesMs = numbers.getOrElse(NUMBERS + 1) { 0 }.coerceAtLeast(0), wordsMs = numbers.getOrElse(NUMBERS + 2) { 0 }.coerceAtLeast(0),
+                inVain = numbers.getOrElse(NUMBERS + 3) { 0 }.toInt().coerceAtLeast(0),
+            )
         }
+
+        /**
+         * Whether the hearing model whose name stands next to these numbers wrote the text itself, as far as anybody
+         * can tell. A better one that listened later and found nothing leaves its name there as well, but no time of
+         * work. What an older version of the app wrote says nothing about that time, and is believed.
+         */
+        fun wroteIt(text: String): Boolean = text.count { it == ' ' } < NUMBERS + 2 || (decode(text)?.wordsMs ?: 0) > 0
     }
 }
 

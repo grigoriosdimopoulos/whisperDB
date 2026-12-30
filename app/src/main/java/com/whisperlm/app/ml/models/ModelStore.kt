@@ -6,6 +6,8 @@ import android.provider.OpenableColumns
 import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.core.settings.AppSettings
+import com.whisperlm.app.core.settings.EarNotes
+import com.whisperlm.app.processing.capable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.Locale
@@ -55,6 +57,7 @@ class ModelStore @Inject constructor(
     @ApplicationContext private val context: Context,
     private val files: AppFiles,
     private val settings: AppSettings,
+    private val notes: EarNotes,
 ) {
     private val revision = MutableStateFlow(0)
 
@@ -85,13 +88,7 @@ class ModelStore @Inject constructor(
                 n += r
             }
         }
-        val kind = kindOf(head) ?: throw WrongFileException(
-            if (speechModelOfOthers(head)) {
-                "Αυτό το μοντέλο ακοής δεν το ξέρω. Ξέρω το Cohere Transcribe 2 (.gguf) και το Whisper (ggml-….bin)."
-            } else {
-                "Αυτό το αρχείο δεν είναι μοντέλο που μπορώ να διαβάσω. Χρειάζομαι ένα από αυτά που προτείνω, ή άλλο αρχείο .gguf για τη συνομιλία."
-            },
-        )
+        val kind = kindOf(head) ?: throw WrongFileException(refusal(head))
         if (expected != null && kind != expected) {
             throw WrongFileException(
                 if (kind == ModelKind.Chat) {
@@ -106,10 +103,8 @@ class ModelStore @Inject constructor(
             throw Complaint("Δεν υπάρχει αρκετός χώρος: χρειάζονται ${gigabytes(size)} ελεύθερα.")
         }
 
-        // Some browsers give files another ending.
-        val name = if (isGguf(head) && !given.endsWith(GGUF)) given + GGUF else given
-        val target = File(folder, name)
-        val part = File(folder, name + PART)
+        val part = File(folder, given + PART)
+        val target: File
         try {
             open(uri).use { input ->
                 part.outputStream().use { output ->
@@ -126,8 +121,12 @@ class ModelStore @Inject constructor(
                     if (size > 0 && copied != size) throw Complaint("Το αρχείο δεν αντιγράφηκε ολόκληρο. Δοκίμασε ξανά.")
                 }
             }
+            target = File(folder, nameFor(given, kind, isGguf(head), part.length()))
+            val same = target.length() == part.length() // 0 when there was none
             target.delete()
             if (!part.renameTo(target)) throw Complaint("Το αρχείο δεν μπόρεσε να αποθηκευτεί.")
+            // What was noted about a file is not true of another that comes under its name. How fast it is depends on its size alone.
+            if (kind == ModelKind.Speech) runCatching { notes.forget(target.name, pace = !same) }
         } finally {
             part.delete()
         }
@@ -143,11 +142,18 @@ class ModelStore @Inject constructor(
 
     suspend fun delete(model: ModelFile) = withContext(Dispatchers.IO) {
         model.file.delete()
-        if (model.active) {
-            activate(model.kind, folder(model.kind).listFiles().orEmpty().firstOrNull { !it.name.endsWith(PART) }?.name)
+        // Asked now: another may have come into use since the person was asked.
+        val now = settings.current()
+        if (model.name == if (model.kind == ModelKind.Speech) now.whisperModel else now.chatModel) {
+            val left = folder(model.kind).listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(PART) }
+                .map { ModelFile(model.kind, it, false, model.kind == ModelKind.Speech && isSharp(it)) }
+            // A hearing model of which this phone has noted that it does not work here comes into use only when there is no other.
+            val fit = if (model.kind == ModelKind.Speech) capable(left, notes.all.first()) else left
+            activate(model.kind, (successor(fit, now.language) ?: successor(left, now.language))?.name)
         }
-        if (model.kind == ModelKind.Chat) settings.setTuning(model.name, null)
         revision.value++
+        // What this phone measured was measured of this file: one that comes later under its name may be another.
+        if (model.kind == ModelKind.Chat) settings.setTuning(model.name, null) else notes.forget(model.name)
     }
 
     /** Leftovers of a copy that was interrupted. */
@@ -191,8 +197,8 @@ class ModelStore @Inject constructor(
             if (head.size < 16) return null
             if (isGguf(head)) {
                 return when {
-                    architecture(head) == COHERE -> ModelKind.Speech
-                    speechModelOfOthers(head) -> null
+                    isOurs(head) -> ModelKind.Speech
+                    saysNothing(head) || halfOfAModel(head) || speechModelOfOthers(head) -> null
                     else -> ModelKind.Chat
                 }
             }
@@ -200,6 +206,41 @@ class ModelStore @Inject constructor(
             if (int(head, 0) == 0x67676d6c && int(head, 4) in 51_000..53_000) return ModelKind.Speech
             return null
         }
+
+        /** What to say about a file that is no model for this app. The suggestions stand on the screen where it is said. */
+        internal fun refusal(head: ByteArray): String = when {
+            head.size >= 16 && (halfOfAnEar(head) || speechModelOfOthers(head)) ->
+                "Αυτό το μοντέλο ακοής είναι γραμμένο για άλλο πρόγραμμα και δεν μπορώ να το διαβάσω. Πάρε ένα από αυτά που προτείνω."
+            head.size >= 16 && halfOfAModel(head) ->
+                "Αυτό το αρχείο είναι συμπλήρωμα ενός μοντέλου και δεν δουλεύει μόνο του. Για συνομιλία διάλεξε το κύριο αρχείο του μοντέλου, για ακοή ένα από αυτά που προτείνω."
+            else -> "Αυτό το αρχείο δεν είναι μοντέλο που μπορώ να διαβάσω. Χρειάζομαι ένα από αυτά που προτείνω, ή άλλο αρχείο .gguf για τη συνομιλία."
+        }
+
+        /**
+         * The name a file gets in the app. Some browsers give files another ending, and some people give the files of
+         * Whisper the ending of the others. And the small Cohere Transcribe says "nano" in its name: once a file is
+         * gone, its name is all that is left to judge its texts by. One of the suggested models gets the name it has there.
+         */
+        internal fun nameFor(given: String, kind: ModelKind, gguf: Boolean, bytes: Long): String {
+            val name = when {
+                gguf -> if (given.endsWith(GGUF)) given else given + GGUF
+                given.endsWith(GGUF) -> given.removeSuffix(GGUF) + ".bin"
+                else -> given
+            }
+            Recommended.known(kind, name, bytes)?.let { return it.fileName }
+            val small = gguf && kind == ModelKind.Speech && bytes < Recommended.SMALL
+            return if (small && "nano" !in name.lowercase()) name.removeSuffix(GGUF) + "-nano" + GGUF else name
+        }
+
+        /**
+         * The model that takes over when the one in use is deleted or fails: of the hearing models one that knows the
+         * [language] that is spoken, then the one that hears best, and the first by name among equals.
+         */
+        internal fun successor(left: List<ModelFile>, language: String = ""): ModelFile? = left.minWithOrNull(bestFirst(language))
+
+        /** The order in which models of one kind come into question where this [language] is spoken. */
+        internal fun bestFirst(language: String): Comparator<ModelFile> = compareBy<ModelFile> { it.sharp && language !in Recommended.SHARP_LANGUAGES }
+            .thenBy { if (it.kind == ModelKind.Speech) Recommended.rank(it) else 0 }.thenBy { it.name.lowercase() }
 
         /** Whether this hearing model is one of the new kind. */
         private fun isSharp(file: File): Boolean = runCatching {
@@ -210,12 +251,42 @@ class ModelStore @Inject constructor(
 
         private fun isGguf(head: ByteArray) = String(head, 0, 4, Charsets.ISO_8859_1) == "GGUF"
 
-        /** The same for a model that may be gone by now. The files of Whisper end in .bin. */
-        fun wasSharp(name: String): Boolean = name.endsWith(GGUF)
+        /** The same for a model that may be gone by now. The files of Whisper end in .bin; an older version of the app kept what else somebody had called them. */
+        fun wasSharp(name: String): Boolean = name.endsWith(GGUF) && "whisper" !in name.lowercase()
 
-        /** Speech models for the program transcribe.cpp say so near the beginning. */
-        private fun speechModelOfOthers(head: ByteArray): Boolean =
-            isGguf(head) && architecture(head) != COHERE && "stt.variant" in String(head, Charsets.ISO_8859_1)
+        /** The one layout of the Cohere Transcribe that is read here. Others name the same network, but not the same numbers about it. */
+        private fun isOurs(head: ByteArray): Boolean = isGguf(head) && architecture(head) == COHERE && "stt.$COHERE." in String(head, Charsets.ISO_8859_1)
+
+        /** A GGUF file without a single word about itself, as some give Whisper out. Of a chat model in several parts the later ones say at least which part they are. */
+        private fun saysNothing(head: ByteArray): Boolean = head.size >= 24 && isGguf(head) && int(head, 16) == 0 && int(head, 20) == 0
+
+        /**
+         * A hearing model in a file that only another program can read. Those for transcribe.cpp say
+         * "stt.variant" near the beginning. The others are known by the kind of network they name: the same
+         * Cohere Transcribe is given out in several more layouts, often under the very file name of the one that
+         * is read here, and without this they would pass for chat models. And every hearing model says how its
+         * sound is to be prepared, which no chat model does.
+         */
+        private fun speechModelOfOthers(head: ByteArray): Boolean {
+            if (!isGguf(head) || isOurs(head)) return false
+            val network = architecture(head).lowercase()
+            val text = String(head, Charsets.ISO_8859_1)
+            return network == COHERE || network in HEARING_OF_OTHERS || HEARING_WORDS.any { it in network } || HEARING_KEYS.any { it in text }
+        }
+
+        /**
+         * A part of a model that does nothing alone: the half that listens or looks, which llama.cpp keeps in a file of
+         * its own and calls "clip", and the small helper of Gemma 4 that guesses ahead.
+         */
+        private fun halfOfAModel(head: ByteArray): Boolean = isGguf(head) && architecture(head).lowercase() in setOf("clip", "gemma4-assistant")
+
+        /** The half that listens, of the Cohere Transcribe for llama.cpp: its other half cannot be read here either. */
+        private fun halfOfAnEar(head: ByteArray): Boolean = halfOfAModel(head) && "cohere_asr" in String(head, Charsets.ISO_8859_1)
+
+        /** llama.cpp, CrispASR, speech.cpp, audio.cpp, and the small helper that goes with the files for Vulkan. */
+        private val HEARING_OF_OTHERS = setOf("cohere_asr_v2", "cohere-transcribe-v2", "cohere-transcribe", "audiocpp", "cohere-draft")
+        private val HEARING_WORDS = listOf("transcribe", "whisper", "parakeet", "canary", "asr", "wav2vec", "moonshine")
+        private val HEARING_KEYS = listOf("stt.variant", "sample_rate", "n_mels", "num_mel")
 
         /** The kind of network, which a GGUF file names before anything else. */
         private fun architecture(head: ByteArray): String {

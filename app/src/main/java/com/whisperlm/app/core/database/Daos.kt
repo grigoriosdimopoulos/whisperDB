@@ -17,6 +17,9 @@ class PersonWithCounts(
     @ColumnInfo(name = "speech_ms") val speechMs: Long,
 )
 
+/** A conversation, the file name of the hearing model that wrote it down, and the language that was heard. */
+class Written(val id: Long, val ear: String, val language: String)
+
 /** A voice of a recording together with the name it was given, if any. */
 class SpeakerRow(
     @ColumnInfo(name = "dialogue_id") val dialogueId: Long,
@@ -130,14 +133,11 @@ interface DialogueDao {
      * What was written down before stays when a second hearing fails. A recording that waited
      * to be listened to again without a text, as an older version left it, has nothing to keep.
      */
-    @Query(
-        "UPDATE dialogues SET state = CASE WHEN state = 3 AND EXISTS (SELECT 1 FROM segments WHERE dialogue_id = dialogues.id) THEN 1 ELSE 2 END " +
-            "WHERE id = :id",
-    )
+    @Query("UPDATE dialogues SET state = CASE WHEN EXISTS (SELECT 1 FROM segments WHERE dialogue_id = dialogues.id) THEN 1 ELSE 2 END WHERE id = :id")
     suspend fun markFailed(id: Long)
 
-    /** To be listened to again. Those that have no text yet simply wait. */
-    @Query("UPDATE dialogues SET state = CASE WHEN EXISTS (SELECT 1 FROM segments WHERE dialogue_id = dialogues.id) THEN 3 ELSE 0 END WHERE id IN (:ids)")
+    /** To be listened to again, also what gave no words the last time. What nobody has listened to yet, or only in vain, simply waits. */
+    @Query("UPDATE dialogues SET state = CASE WHEN state IN (1, 3) OR EXISTS (SELECT 1 FROM segments WHERE dialogue_id = dialogues.id) THEN 3 ELSE 0 END WHERE id IN (:ids)")
     suspend fun hearAgain(ids: List<Long>)
 
     @Query("SELECT id FROM dialogues WHERE state = 3")
@@ -146,15 +146,36 @@ interface DialogueDao {
     @Query("UPDATE dialogues SET state = 1 WHERE state = 3")
     suspend fun leaveAsTheyAre()
 
+    /** Those that wait to be listened to again and have a text. */
+    @Query("SELECT id, ear, language FROM dialogues WHERE state = 3 AND EXISTS (SELECT 1 FROM segments WHERE dialogue_id = dialogues.id)")
+    suspend fun writtenAndWaiting(): List<Written>
+
+    @Query("UPDATE dialogues SET state = 1 WHERE state = 3 AND id IN (:ids)")
+    suspend fun leaveAsTheyAre(ids: List<Long>)
+
     @Query("UPDATE dialogues SET state = 1, language = :language, ear = :ear, heard = :heard WHERE id = :id")
     suspend fun markReady(id: Long, language: String, ear: String, heard: String)
 
-    /** The text that is there stays, whatever was planned for it. [ear], when given, is who listened last. */
-    @Query("UPDATE dialogues SET state = 1, ear = COALESCE(:ear, ear) WHERE id = :id")
-    suspend fun keepText(id: Long, ear: String? = null)
+    /**
+     * The text that is there stays, whatever was planned for it. [ear], when given, is a better model
+     * that has listened since and found nothing to write, and [heard] what is still true of the text then.
+     */
+    @Query("UPDATE dialogues SET state = 1, ear = COALESCE(:ear, ear), heard = COALESCE(:heard, heard) WHERE id = :id")
+    suspend fun keepText(id: Long, ear: String? = null, heard: String? = null)
 
     @Query("SELECT COUNT(*) FROM segments WHERE dialogue_id = :dialogueId")
     suspend fun countSegments(dialogueId: Long): Int
+
+    /** What is remembered of the hearing of every conversation that has a text with the name of this hearing model on it. */
+    @Query("SELECT heard FROM dialogues WHERE ear = :ear AND EXISTS (SELECT 1 FROM segments WHERE dialogue_id = dialogues.id)")
+    suspend fun heardWithTextBy(ear: String): List<String>
+
+    /** What could not be written down is tried once more, now that something has changed. */
+    @Query("UPDATE dialogues SET state = 0 WHERE state = 2 AND audio_file IS NOT NULL")
+    suspend fun retryFailed()
+
+    @Query("SELECT id FROM dialogues WHERE state = 2 AND audio_file IS NOT NULL")
+    suspend fun failedIds(): List<Long>
 
     /** What nobody has listened to yet comes first. */
     @Query("SELECT id FROM dialogues WHERE state IN (0, 3) AND audio_file IS NOT NULL ORDER BY state, id")

@@ -28,6 +28,18 @@ fetch_git() { # name url commit
   git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
 }
 
+# Changes one fetched source. There is one patch for each at most: whatever else was changed there is undone first.
+patch_git() { # name patch
+  local dir="$THIRD_PARTY/$1" patch="$ROOT/scripts/patches/$2"
+  if git -C "$dir" apply --reverse --check "$patch" 2>/dev/null; then
+    echo "ok      $1 with $2"
+    return
+  fi
+  echo "patch   $1 with $2"
+  git -C "$dir" checkout -q -- .
+  git -C "$dir" apply "$patch"
+}
+
 fetch_file() { # target url sha256
   local out="$1" url="$2" sha="$3"
   if [ -f "$out" ] && echo "$sha  $out" | sha256sum -c --status; then
@@ -48,6 +60,7 @@ fetch_file() { # target url sha256
 # --- native engines -----------------------------------------------------------
 # llama.cpp b13710 (its ggml is shared with whisper.cpp), whisper.cpp v1.9.6
 fetch_git llama.cpp      https://github.com/ggml-org/llama.cpp        5090ef2882aa8c665218b633b840ef48afd186c0
+patch_git llama.cpp      ggml-threads-give-way.patch
 fetch_git whisper.cpp    https://github.com/ggml-org/whisper.cpp      96ec4d9823e9d0211944172da35f9f29134af990
 fetch_git OpenCL-Headers https://github.com/KhronosGroup/OpenCL-Headers 7bb4d0f409b4f8087e1a978f67f508d6fe9f2e7f
 

@@ -794,7 +794,8 @@ void SttEngine::transcribe_cohere_locked(const SttConfig & config, const SttSink
                 if (cancel_) {
                     return false;
                 }
-                if (!heard_it && end - begin > kRate) {
+                result.broken = !heard_it && cohere_->broken();
+                if (result.broken || (!heard_it && end - begin > kRate)) {
                     MLOGE("could not work on the piece at %lld s", (long long) ((s.begin + begin) / kRate));
                     return false;
                 }

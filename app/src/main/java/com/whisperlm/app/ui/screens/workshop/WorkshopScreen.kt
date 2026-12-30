@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.whisperlm.app.core.settings.EarNote
 import com.whisperlm.app.core.settings.GpuMode
 import com.whisperlm.app.core.settings.Settings
 import com.whisperlm.app.ml.llm.LlmState
@@ -33,6 +34,7 @@ import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.models.Recommended
+import com.whisperlm.app.processing.Trying
 import com.whisperlm.app.ui.brain.BrainMood
 import com.whisperlm.app.ui.brain.Region
 import com.whisperlm.app.ui.components.AxonProgress
@@ -70,6 +72,10 @@ data class WorkshopState(
     val dull: Int = 0,
     /** Conversations that are being listened to again. */
     val again: Int = 0,
+    /** What this phone has found out about its hearing models, by the name of their file. */
+    val notes: Map<String, EarNote> = emptyMap(),
+    /** The hearing model that is being tried right now. */
+    val trying: Trying? = null,
 )
 
 class WorkshopActions(
@@ -90,18 +96,19 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit) {
         model.models.collectAsStateWithLifecycle().value, model.importing.collectAsStateWithLifecycle().value, model.preferences.collectAsStateWithLifecycle().value,
         model.engine.collectAsStateWithLifecycle().value, model.testingGpu.collectAsStateWithLifecycle().value, model.tuning.collectAsStateWithLifecycle().value,
         model.processor.collectAsStateWithLifecycle().value, model.room.collectAsStateWithLifecycle().value, model.listening.collectAsStateWithLifecycle().value,
-        model.dull.collectAsStateWithLifecycle().value.size, model.again.collectAsStateWithLifecycle().value,
+        model.dull.collectAsStateWithLifecycle().value.size, model.again.collectAsStateWithLifecycle().value, model.notes.collectAsStateWithLifecycle().value,
+        model.trying.collectAsStateWithLifecycle().value,
     )
     val actions = remember(model) {
         WorkshopActions(back, model::cancelImport, model::dismissImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough)
     }
-    WorkshopContent(state, rememberModelActions(model::add, model::activate, model::delete), actions)
+    WorkshopContent(state, rememberModelActions(model::add, model::activate, model::delete, model::tryOut), actions)
 }
 
 @Composable
 fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: WorkshopActions) {
     val copying = state.importing?.copying == true
-    BrainMood(Region.Prefrontal, dim = 0.52f, activity = if (copying || state.testingGpu) 0.6f else 0.1f)
+    BrainMood(Region.Prefrontal, dim = 0.52f, activity = if (copying || state.testingGpu || state.trying != null) 0.6f else 0.1f)
     Column(
         Modifier.fillMaxSize().fadingAtBars(withBar = false).verticalScroll(rememberScrollState()).padding(screenPadding(withBar = false, extraTop = 8.dp, extraBottom = 30.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -116,7 +123,10 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
 
             Heading(Glyphs.Ear, "Ἀκοή", "Το μοντέλο που γράφει όσα ακούω", Ink.Teal)
             val dull = Ear.of(all, state.settings?.language ?: "el") == Ear.Dull && all.none { it.sharp }
-            ModelSection(ModelKind.Speech, all, copying, models, dull)
+            ModelSection(
+                ModelKind.Speech, all, copying, models, dull, state.notes, state.trying, occupied = copying || state.listening || state.testingGpu,
+                foreign = (state.settings?.language ?: "el") !in Recommended.SHARP_LANGUAGES,
+            )
             val rehearing = state.takeIf { it.dull > 0 || it.again > 0 }
             val lastRehearing = lastOf(rehearing)
             AnimatedVisibility(rehearing != null) { lastRehearing?.let { Rehearing(it, actions) } }
@@ -158,24 +168,29 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
 @Composable
 private fun Rehearing(state: WorkshopState, actions: WorkshopActions) {
     var asking by remember { mutableStateOf(false) }
+    val one = state.dull == 1
     Glass(Modifier.fillMaxWidth(), accent = Ink.Teal) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (state.again > 0) {
                 Text("Ξανακούω ${Format.count(state.again, "συνομιλία", "συνομιλίες")}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
                 Text("Κάθε παλιό κείμενο μένει στη θέση του μέχρι να είναι έτοιμο το νέο.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
-                InkButton("Άφησέ τες όπως είναι", actions.enough, Modifier.padding(top = 6.dp), style = ButtonStyle.Quiet)
+                InkButton(if (state.again == 1) "Άφησέ την όπως είναι" else "Άφησέ τες όπως είναι", actions.enough, Modifier.padding(top = 6.dp), style = ButtonStyle.Quiet)
             } else {
-                Text("Η παλιά ακοή έγραψε ${Format.count(state.dull, "συνομιλία", "συνομιλίες")}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
-                Text("Με τη νέα μπορώ να τις ξανακούσω και να τις γράψω σωστότερα.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
-                InkButton("Άκουσέ τες ξανά", { asking = true }, Modifier.padding(top = 6.dp), icon = Glyphs.Ear)
+                Text("Πιο αδύναμη ακοή έγραψε ${Format.count(state.dull, "συνομιλία", "συνομιλίες")}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                Text(
+                    if (one) "Με αυτήν που έχω τώρα μπορώ να την ξανακούσω και να τη γράψω σωστότερα." else "Με αυτήν που έχω τώρα μπορώ να τις ξανακούσω και να τις γράψω σωστότερα.",
+                    style = MaterialTheme.typography.bodySmall, color = Ink.Soft,
+                )
+                InkButton(if (one) "Άκουσέ την ξανά" else "Άκουσέ τες ξανά", { asking = true }, Modifier.padding(top = 6.dp), icon = Glyphs.Ear)
             }
         }
     }
     if (asking) {
         InkSheet({ asking = false }) { close ->
             SheetTitle(
-                "Να τις ακούσω από την αρχή;",
-                "Οι διορθώσεις που έκανες στα κείμενα θα αντικατασταθούν. Τα ονόματα των φωνών μένουν. Για πολλές ώρες ήχου άφησε το κινητό στον φορτιστή.",
+                if (one) "Να την ακούσω από την αρχή;" else "Να τις ακούσω από την αρχή;",
+                (if (one) "Οι διορθώσεις που έκανες στο κείμενο" else "Οι διορθώσεις που έκανες στα κείμενα") +
+                    " θα αντικατασταθούν. Τα ονόματα των φωνών μένουν. Για πολλές ώρες ήχου άφησε το κινητό στον φορτιστή.",
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 InkButton("Άκυρο", { close {} }, Modifier.weight(1f), style = ButtonStyle.Quiet)
@@ -223,7 +238,7 @@ fun EngineCard(state: WorkshopState) {
 @Composable
 private fun Speed(state: WorkshopState, actions: WorkshopActions) {
     val tuning = state.tuning
-    val busy = state.testingGpu || state.engine is LlmState.Tuning || state.engine is LlmState.Waking || state.listening
+    val busy = state.testingGpu || state.engine is LlmState.Tuning || state.engine is LlmState.Waking || state.listening || state.trying != null
     Glass(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(vertical = 6.dp)) {
             Column(Modifier.padding(horizontal = 17.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {

@@ -15,7 +15,19 @@ import javax.inject.Singleton
  */
 @Singleton
 class CrashGuard @Inject constructor(@ApplicationContext private val context: Context) {
-    enum class Work { Listening, Waking }
+    enum class Work {
+        /** Everything that is done for one conversation. */
+        Listening,
+
+        /** One hearing model at work on a conversation. */
+        Hearing,
+
+        /** One hearing model at work on the recording that comes with the app. */
+        Trying,
+
+        /** A chat model being read and measured. */
+        Waking,
+    }
 
     /** Notes that [work] on [subject] begins. Returns how many times in a row the app has died of exactly that. */
     @Synchronized
@@ -35,11 +47,28 @@ class CrashGuard @Inject constructor(@ApplicationContext private val context: Co
         file(work).delete()
     }
 
-    /** Whether the app came to a bad end after [time]. Somebody closing it is not one. Before Android 11 nobody can tell. */
+    /** What [work] was being done on when the app came to a bad end the last time, if it was. Tells it once. */
+    @Synchronized
+    fun diedOf(work: Work): String? {
+        val note = file(work)
+        val subject = runCatching { note.readText().split('\n', limit = 2)[1] }.getOrNull() ?: return null
+        val died = diedSince(note.lastModified())
+        note.delete()
+        return subject.takeIf { died }
+    }
+
+    /**
+     * Whether the app came to a bad end after [time]. Somebody closing it is not one. Neither is Android taking the
+     * app away while nobody looked at it and it had not said that it was busy: that happens to the best, and says
+     * nothing about the work. Before Android 11 nobody can tell.
+     */
     private fun diedSince(time: Long): Boolean {
         if (Build.VERSION.SDK_INT < 30) return true
         val exits = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, 0, 16)
-        return exits.any { it.processName == context.packageName && it.timestamp >= time && it.reason in BAD_ENDS }
+        return exits.any {
+            it.processName == context.packageName && it.timestamp >= time &&
+                (it.reason in CRASHES || it.reason in TAKEN_AWAY && it.importance < ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
+        }
     }
 
     private fun file(work: Work) = File(context.noBackupFilesDir, "begun-${work.name.lowercase()}")
@@ -48,9 +77,9 @@ class CrashGuard @Inject constructor(@ApplicationContext private val context: Co
         /** After so many deaths we only try again when somebody asks for it. */
         const val ENOUGH = 2
 
-        private val BAD_ENDS = setOf(
-            ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR,
-            ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
-        )
+        private val CRASHES = setOf(ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR)
+
+        /** How Android ends an app that asks too much of the phone. It does the same to one in the background when it wants the room. */
+        private val TAKEN_AWAY = setOf(ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE)
     }
 }

@@ -10,6 +10,7 @@ import com.whisperlm.app.ml.models.ModelImporter
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.processing.Processor
+import com.whisperlm.app.processing.Tryout
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import java.io.File
@@ -27,6 +28,7 @@ class MnemeApp : Application() {
     @Inject lateinit var mnemosyne: Lazy<Mnemosyne>
     @Inject lateinit var llm: Lazy<LlmEngine>
     @Inject lateinit var importer: Lazy<ModelImporter>
+    @Inject lateinit var tryout: Lazy<Tryout>
 
     private val isMain: Boolean by lazy { if (Build.VERSION.SDK_INT >= 28) getProcessName() == packageName else !File("/proc/self/cmdline").readText().contains(":gpu") }
 
@@ -39,10 +41,13 @@ class MnemeApp : Application() {
             dialogues.get().rescueLostRecordings(before = started)
             processor.get().start()
         }
-        // A new mind is woken up at once: then the person sees that it works, and the phone is measured before the first question.
+        // A new model is tried at once: then the person sees that it works. A new mind is also measured before the first question.
         scope.get().launch {
             importer.get().arrived.collect { model ->
-                if (model.kind == ModelKind.Chat && llm.get().reload()) llm.get().testGpu()
+                when (model.kind) {
+                    ModelKind.Chat -> if (llm.get().reload()) llm.get().testGpu()
+                    ModelKind.Speech -> tryout.get().welcome(model)
+                }
             }
         }
     }

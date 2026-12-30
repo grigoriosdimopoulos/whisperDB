@@ -90,6 +90,7 @@ import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.Person
 import com.whisperlm.app.domain.Speaker
 import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.processing.Processor
 import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.Stage
@@ -137,6 +138,8 @@ data class DialogueView(
     val known: List<Person> = emptyList(),
     /** The hearing model that is given all of a recording knows the language that is spoken. */
     val sharpKnows: Boolean = true,
+    /** What the hearing model in use is called, when there is one. */
+    val hearsWith: String? = null,
 )
 
 class DialogueActions(
@@ -229,7 +232,7 @@ fun DialogueScreen(model: DialogueModel, at: Long, back: (() -> Unit)?, onGone: 
         DialogueView(
             shown, lines.orEmpty(), model.progress.collectAsStateWithLifecycle().value, model.error.collectAsStateWithLifecycle().value,
             model.guesses.collectAsStateWithLifecycle().value, model.known.collectAsStateWithLifecycle().value,
-            model.sharpKnows.collectAsStateWithLifecycle().value,
+            model.sharpKnows.collectAsStateWithLifecycle().value, model.hearsWith.collectAsStateWithLifecycle().value,
         ),
         playback, if (lines == null) null else at, actions, model.place,
     )
@@ -387,7 +390,7 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
                 if (dialogue.audioFile != null) SheetAction(Glyphs.Import, "Αποθήκευση ήχου σε αρχείο", { close(actions.export) })
                 SheetAction(Glyphs.Edit, "Τίτλος και ημερομηνία", { close { renaming = true } })
                 if (dialogue.audioFile != null && (dialogue.state == DialogueState.Ready || dialogue.state == DialogueState.Failed)) {
-                    SheetAction(Glyphs.Again, "Άκουσέ την ξανά", { close { again = true } }, "Για παράδειγμα με καλύτερο μοντέλο ακοής")
+                    SheetAction(Glyphs.Again, "Άκουσέ την ξανά", { close { again = true } }, view.hearsWith?.let { "Με το $it, που είναι τώρα σε χρήση" } ?: "Για παράδειγμα με καλύτερο μοντέλο ακοής")
                 }
                 SheetAction(Glyphs.Trash, "Λήθη", { close { forgetting = true } }, "Διαγραφή της συνομιλίας", Ink.Coral)
             }
@@ -399,7 +402,10 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
     }
     if (again) {
         InkSheet({ again = false }) { close ->
-            SheetTitle("Να την ακούσω από την αρχή;", "Οι διορθώσεις που έκανες στο κείμενο θα αντικατασταθούν. Τα ονόματα των φωνών μένουν.")
+            SheetTitle(
+                "Να την ακούσω από την αρχή;",
+                (view.hearsWith?.let { "Θα την ακούσει το $it. " } ?: "") + "Οι διορθώσεις που έκανες στο κείμενο θα αντικατασταθούν. Τα ονόματα των φωνών μένουν.",
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 InkButton("Άκυρο", { close {} }, Modifier.weight(1f), style = ButtonStyle.Quiet)
                 InkButton("Άκου", { close(actions.listenAgain) }, Modifier.weight(1f), icon = Glyphs.Ear)
@@ -462,8 +468,27 @@ private fun Title(view: DialogueView, actions: DialogueActions, onName: (Int) ->
                 Text("Ο θόρυβος εδώ είναι σχεδόν όσο δυνατός όσο οι φωνές: το κείμενο έχει περισσότερα λάθη απ' ό,τι συνήθως.", style = MaterialTheme.typography.bodySmall, color = Ink.Faint)
             }
         }
+        if (view.lines.isNotEmpty()) for (fact in listOfNotNull(workOf(dialogue), standIn(dialogue))) Text(fact, style = MaterialTheme.typography.labelSmall, color = Ink.Faint)
     }
 }
+
+/**
+ * Which hearing model wrote a conversation down and how long that took on this phone, since the version
+ * that measures it: for whoever compares two models. A time is rounded up to whole seconds: no work takes none.
+ */
+internal fun workOf(dialogue: Dialogue): String? {
+    val heard = dialogue.heard?.takeIf { it.wordsMs > 0 && dialogue.ear.isNotEmpty() } ?: return null
+    val words = "Γράφτηκε με το ${Recommended.title(dialogue.ear)} σε ${Format.time(heard.wordsMs + 999)}"
+    return if (heard.voicesMs > 0) "$words · οι φωνές ξεχωρίστηκαν σε ${Format.time(heard.voicesMs + 999)}" else words
+}
+
+/** Another hearing model listened first and gave nothing, although it works: then a second one wrote the text. */
+internal fun standIn(dialogue: Dialogue): String? =
+    dialogue.heard?.inVain?.takeIf { it > 0 }?.let { "Πρώτα την άκουσε το ${Recommended.title(it)} και δεν έγραψε ούτε λέξη" }
+
+/** The hearing model that listened to a conversation out of which no words came, if it was given anything to listen to. */
+internal fun listenerOf(dialogue: Dialogue): String? =
+    dialogue.heard?.takeIf { it.listenedMs >= 1_000 && dialogue.ear.isNotEmpty() }?.let { "Την άκουσε το ${Recommended.title(dialogue.ear)}" }
 
 /** A conversation out of which no words came: what was done with its sound, and a way to try again. */
 @Composable
@@ -474,6 +499,7 @@ private fun Wordless(dialogue: Dialogue, sharpKnows: Boolean, actions: DialogueA
             Text(words.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
             Text(words.body, style = MaterialTheme.typography.bodyMedium, color = Ink.Soft)
             words.detail?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Ink.Faint) }
+            listenerOf(dialogue)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Ink.Faint) }
             if (dialogue.audioFile != null) InkButton("Άκουσέ την ξανά", actions.listenAgain, Modifier.padding(top = 4.dp), icon = Glyphs.Again)
         }
     }
@@ -509,6 +535,9 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
                         Text(
                             when {
                                 progress?.stage == Stage.NeedsModel -> "Πρόσθεσε ένα μοντέλο ακοής στο Εργαστήριον"
+                                progress?.trying == true && progress.untried -> "Το ${progress.ear} δεν έχει δείξει ακόμα ότι δουλεύει σε αυτό το κινητό. Του δίνω πρώτα τρεις έτοιμες προτάσεις, μισό λεπτό δουλειά."
+                                progress?.trying == true -> "Το ${progress.ear} δεν έγραψε ούτε λέξη. Του δίνω τρεις έτοιμες προτάσεις, να δω αν δουλεύει σε αυτό το κινητό."
+                                progress?.after != null -> "Το ${progress.after} δεν έγραψε τίποτα. Τώρα την ακούει το ${progress.ear}."
                                 old -> "Το κείμενο από κάτω είναι το παλιό. Θα το αλλάξω όταν τελειώσω."
                                 progress?.again == true -> "Με την πρώτη δεν ξεχώρισα λόγια. Τώρα ακούω κάθε δευτερόλεπτό της."
                                 voices > 0 -> "Άκουσα ${Format.count(voices, "φωνή", "φωνές")}. Μπορείς να φύγεις από εδώ, συνεχίζω."

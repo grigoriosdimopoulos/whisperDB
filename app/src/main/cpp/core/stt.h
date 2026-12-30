@@ -86,6 +86,7 @@ struct Heard {
 struct SttResult {
     bool ok = false;
     bool cancelled = false;
+    bool broken = false;  // not ok, and the model is to blame: see CohereModel::broken
     std::string language;
     int  segments = 0;
     Heard heard;

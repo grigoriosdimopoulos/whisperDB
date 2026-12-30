@@ -67,9 +67,9 @@ internal object Sample {
     )
 
     val models = listOf(
-        ModelFile(ModelKind.Speech, sized("cohere-transcribe-2.0-Q4_K_M.gguf", 1_435_000_000), true, sharp = true),
-        ModelFile(ModelKind.Chat, sized("gemma-3-1b-it-qat-Q4_0.gguf", 720_425_024), true),
-        ModelFile(ModelKind.Chat, sized("gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf", 2_600_000_000), false),
+        ModelFile(ModelKind.Speech, sized("cohere-transcribe-2.0-Q4_K_M.gguf", 1_404_711_296), true, sharp = true),
+        ModelFile(ModelKind.Chat, sized("gemma-3-1b-it-qat-Q4_0.gguf", 720_425_600), true),
+        ModelFile(ModelKind.Chat, sized("gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf", 2_620_370_976), false),
     )
 
     fun time(daysAgo: Long, hour: Int): Long = LocalDate.now().minusDays(daysAgo).atTime(hour, 12).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()

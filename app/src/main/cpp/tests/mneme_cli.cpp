@@ -174,6 +174,9 @@ static int stt(const std::string & model, const std::string & vad, const std::st
                 h.listened_ms / 1000.0, h.total_ms / 1000.0, h.pieces, h.wordless, h.voice_ms / 1000.0,
                 h.silent_ms / 1000.0, h.quiet_db, h.voice_db, h.clear ? "clear" : "not clear",
                 h.drowned ? ", noise as loud as the voices" : "", h.twice ? ", listened twice" : "", h.words);
+    if (r.broken) {
+        std::printf("# broken: the model computes something that is no number\n");
+    }
     std::printf("# ok %d language %s segments %d progress %.2f %s, %.1f s\n", r.ok, r.language.c_str(), r.segments, last,
                 monotonic ? "monotonic" : "NOT MONOTONIC",
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());

@@ -1,6 +1,7 @@
 package com.whisperlm.app.ml.whisper
 
 import com.whisperlm.app.core.Complaint
+import com.whisperlm.app.core.WorkClock
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.domain.Heard
 import com.whisperlm.app.ml.NativeRuntime
@@ -23,9 +24,12 @@ import kotlinx.coroutines.withContext
 
 class NoModelException(message: String) : Complaint(message)
 
+/** The hearing model is to blame, and not the recording: its file cannot be read, or what comes out of it are no numbers. */
+class DeadModelException(message: String, val unreadable: Boolean) : Complaint(message)
+
 /**
- * Writes down what is said in a recording, with whichever hearing model is active:
- * Cohere Transcribe 2 or Whisper. One recording at a time, on its own thread.
+ * Writes down what is said in a recording, with the hearing model that is active or with
+ * another one: Cohere Transcribe 2 or Whisper. One recording at a time, on its own thread.
  */
 @Singleton
 class WhisperEngine @Inject constructor(
@@ -35,6 +39,9 @@ class WhisperEngine @Inject constructor(
 ) {
     private val dispatcher = Executors.newSingleThreadExecutor { Thread(it, "mneme-whisper") }.asCoroutineDispatcher()
     private var loaded: File? = null
+
+    /** When the [loaded] file was written: another one may take its place, under its name. */
+    private var stamp = 0L
 
     /** Every piece of work has its own number, so that a wish to stop reaches that work and no other. */
     private val tickets = AtomicLong()
@@ -50,20 +57,27 @@ class WhisperEngine @Inject constructor(
     /**
      * @param language "el", "en", ... or "" to recognise it
      * @param names people who may be mentioned: they are words that exist, whatever the dictionary says
+     * @param model the file of the hearing model that is to listen; null for the one in use
      */
-    suspend fun transcribe(audio: File, language: String, names: List<String>, listener: Listener): Transcript =
+    suspend fun transcribe(audio: File, language: String, names: List<String>, listener: Listener, model: File? = null): Transcript =
         cancellable { ticket ->
-            ensureLoaded()
+            ensureLoaded(model ?: store.active(ModelKind.Speech) ?: throw NoModelException("Δεν έχει οριστεί μοντέλο ακοής."))
             // Reading a large model takes half a minute, and somebody may have changed their mind.
             ensureActive()
             val segments = ArrayList<TranscriptSegment>()
             val speech = ArrayList<LongRange>()
             var heard: Heard? = null
+            // The one who is told how far it is may hold the work up, to leave the processor to somebody else. That is not time the model took.
+            val clock = WorkClock()
             val detected = WhisperNative.nativeTranscribe(
                 audio.path.toByteArray(), files.bundled("models", VAD).path.toByteArray(),
                 LEXICON.map { files.bundled("lexicon", it).path }.joined(), language.toByteArray(), names.joined(), ticket,
                 object : WhisperNative.Listener {
-                    override fun onProgress(fraction: Float) = listener.onProgress(fraction)
+                    override fun onProgress(fraction: Float) {
+                        clock.pause()
+                        listener.onProgress(fraction)
+                        clock.resume()
+                    }
 
                     override fun onSpeech(spans: LongArray) {
                         for (i in spans.indices step 2) speech += spans[i]..spans[i + 1]
@@ -95,8 +109,10 @@ class WhisperEngine @Inject constructor(
                 ensureActive()
                 throw Complaint("Η ακρόαση διακόπηκε πριν τελειώσει.")
             }
+            if (detected == BROKEN) throw DeadModelException("Το μοντέλο ακοής χάλασε πάνω στη δουλειά: βγάζει αριθμούς που δεν είναι αριθμοί.", unreadable = false)
+            clock.pause()
             // Only the words that were kept count: what the model makes up over a noise is thrown away above.
-            Transcript(detected, segments, speech, loaded?.name.orEmpty(), heard?.copy(words = segments.sumOf { it.words.size }))
+            Transcript(detected, segments, speech, loaded?.name.orEmpty(), heard?.copy(words = segments.sumOf { it.words.size }, wordsMs = clock.ms))
         }
 
     suspend fun unload() = withContext(dispatcher) {
@@ -104,16 +120,16 @@ class WhisperEngine @Inject constructor(
         loaded = null
     }
 
-    private suspend fun ensureLoaded() {
-        val file = store.active(ModelKind.Speech)
-            ?: throw NoModelException("Δεν έχει οριστεί μοντέλο ακοής.")
-        if (loaded == file) return
+    private fun ensureLoaded(file: File) {
+        val now = file.lastModified()
+        if (loaded == file && stamp == now) return
         if (!runtime.available) throw Complaint("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
         loaded = null
         if (!WhisperNative.nativeLoad(file.path.toByteArray())) {
-            throw Complaint("Το μοντέλο ακοής δεν διαβάζεται. Ίσως δεν κατέβηκε ολόκληρο.")
+            throw DeadModelException("Το μοντέλο ακοής δεν διαβάζεται. Ίσως δεν κατέβηκε ολόκληρο.", unreadable = true)
         }
         loaded = file
+        stamp = now
     }
 
     /**
@@ -158,5 +174,8 @@ class WhisperEngine @Inject constructor(
         const val VAD = "silero-vad.bin"
         val LEXICON = listOf("el-words.bin", "el-spoken.bin")
         const val SEPARATOR: Byte = 0x1F
+
+        /** In place of a language: what the model computes are no numbers. */
+        const val BROKEN = "!"
     }
 }

@@ -1,0 +1,10 @@
+FLEURS: Few-shot Learning Evaluation of Universal Representations of Speech
+Alexis Conneau, Min Ma, Simran Khanuja, Yu Zhang, Vera Axelrod, Siddharth Dalmia, Jason Riesa, Clara Rivera, Ankur Bapna (Google), 2022
+https://huggingface.co/datasets/google/fleurs
+
+The recording with which this app tries a hearing model (trial/greek.wav) holds three sentences of the Greek test set: 1189395906080797792, 537087598301804307 and 16907296918530022915. They were changed: cut at both ends, placed in a computed room three metres away from the microphone, joined, and mixed with a soft computed noise. The sentences themselves come from FLoRes-101 (Meta AI, https://github.com/facebookresearch/flores), whose translations are shared under CC BY-SA 4.0.
+
+FLEURS is shared under the Creative Commons Attribution 4.0 International licence (CC BY 4.0), and so is the changed recording.
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+It is offered as it is, without warranties of any kind.

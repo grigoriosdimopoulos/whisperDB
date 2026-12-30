@@ -1,0 +1,47 @@
+The threads of ggml wait for one another by going round and round, at the end of every step of a
+network. When there are fewer free cores than threads, as on a phone that is warm or does something
+else as well, those that wait keep the core that the last one needs, until the system takes it away
+from them: that is a few thousandths of a second, thousands of times over. For 35 seconds of sound
+that four threads on four cores listen to in eight seconds, five threads there needed more than
+three minutes. With this they need ten, and so do eight. What is computed stays the same, to the bit.
+
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -553,6 +553,17 @@
+ static inline void ggml_thread_cpu_relax(void) {;}
+ #endif
+ 
++// A thread that waits gives way from time to time. Otherwise, when there are fewer free
++// cores than threads, those that wait keep the core which the one they wait for needs,
++// for a whole time slice at every barrier: one thread too many made a graph 20 times slower.
++static inline void ggml_thread_wait_a_little(uint64_t round) {
++    if ((round & 1023) == 1023) {
++        sched_yield();
++    } else {
++        ggml_thread_cpu_relax();
++    }
++}
++
+ //
+ // NUMA support
+ //
+@@ -612,8 +623,8 @@
+     }
+ 
+     // wait for other threads
+-    while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
+-        ggml_thread_cpu_relax();
++    for (uint64_t i = 0; atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed; i++) {
++        ggml_thread_wait_a_little(i);
+     }
+ 
+     // exit barrier (full seq-cst fence)
+@@ -3416,7 +3427,7 @@
+ 
+     for (uint64_t i=0; !ggml_graph_compute_thread_ready(state) && i < n_rounds; i++) {
+         // No new work. Keep polling.
+-        ggml_thread_cpu_relax();
++        ggml_thread_wait_a_little(i);
+     }
+ 
+     return state->pending;

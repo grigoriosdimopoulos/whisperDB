@@ -33,6 +33,20 @@ constexpr int64_t kTornMs = 1000;                    // nobody waits so long in 
 
 // --- small helpers ------------------------------------------------------------
 
+// Whether these are all numbers. One that is none spoils everything that is computed from it,
+// and the search would then write nothing at all, as if nobody had spoken. The bits are looked
+// at, so that no compiler setting can take it for granted that such a thing does not happen.
+bool all_numbers(const float * values, size_t count) {
+    constexpr uint32_t kExponent = 0x7F800000;
+    uint32_t largest = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t bits;
+        std::memcpy(&bits, values + i, sizeof(bits));
+        largest = std::max(largest, bits & kExponent);
+    }
+    return largest != kExponent;
+}
+
 struct FreeGguf {
     void operator()(gguf_context * g) const { gguf_free(g); }
 };
@@ -272,6 +286,8 @@ struct CohereModel::Impl {
     BufferPtr cache_buffer;
     ggml_tensor *cache_k = nullptr, *cache_v = nullptr;
     int cache_rows = 0;
+
+    bool broken = false;  // something that was computed for the last piece is not a number
 
     bool stopped() const { return cancel && cancel->load(); }
 
@@ -810,6 +826,7 @@ ggml_tensor * CohereModel::Impl::edge_head(ggml_context * c, ggml_tensor * mel_i
 }
 
 bool CohereModel::Impl::listen(const float * pcm, int64_t count) {
+    broken = false;
     steps = 0;
     frames = MelFrontend::frames(count);
     samples = count;
@@ -935,6 +952,15 @@ bool CohereModel::Impl::listen(const float * pcm, int64_t count) {
     };
     std::for_each(cross_k.begin(), cross_k.end(), detach);
     std::for_each(cross_v.begin(), cross_v.end(), detach);
+
+    std::vector<float> heard((size_t) steps * (size_t) s.dec_width);
+    ggml_backend_tensor_get(enc_out, heard.data(), 0, heard.size() * sizeof(float));
+    if (!all_numbers(heard.data(), heard.size())) {
+        MLOGE("what was heard are no numbers");
+        broken = true;
+        steps = 0;
+        return false;
+    }
     return true;
 }
 
@@ -1050,6 +1076,11 @@ bool CohereModel::Impl::step(const std::vector<Cell> & cells, int first_row, std
     }
     logits.resize((size_t) s.vocabulary * (size_t) n);
     ggml_backend_tensor_get(out, logits.data(), 0, logits.size() * sizeof(float));
+    if (!all_numbers(logits.data(), logits.size())) {
+        MLOGE("what is to be written are no numbers");
+        broken = true;
+        return false;
+    }
     return true;
 }
 
@@ -1693,6 +1724,10 @@ bool CohereModel::read(const ReadOptions & options, std::vector<Reading> & out) 
 
 bool CohereModel::words(const Reading & reading, const ReadOptions & options, std::vector<HeardWord> & out) {
     return impl_ && impl_->words(reading, options, out);
+}
+
+bool CohereModel::broken() const {
+    return impl_ && impl_->broken;
 }
 
 bool CohereModel::encoded(std::vector<float> & out, int & frames, int & width) const {

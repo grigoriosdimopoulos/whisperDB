@@ -25,7 +25,7 @@ internal object WhisperNative {
     @JvmStatic external fun nativeDescription(): ByteArray
     @JvmStatic external fun nativeMultilingual(): Boolean
 
-    /** Returns the language, an empty text when it was stopped, null when it failed. */
+    /** Returns the language, "?" when none was found, "" when it was stopped, "!" when the model does not work, null when it failed otherwise. */
     @JvmStatic external fun nativeTranscribe(
         audio: ByteArray, vad: ByteArray, lexicon: ByteArray, language: ByteArray, names: ByteArray, ticket: Long, listener: Listener,
     ): ByteArray?

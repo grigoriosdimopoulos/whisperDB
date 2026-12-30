@@ -118,6 +118,7 @@ fun InitiationScreen(model: InitiationModel, workshop: WorkshopModel) {
     val state = WorkshopState(
         workshop.models.collectAsStateWithLifecycle().value, workshop.importing.collectAsStateWithLifecycle().value,
         engine = workshop.engine.collectAsStateWithLifecycle().value, testingGpu = workshop.testingGpu.collectAsStateWithLifecycle().value,
+        notes = workshop.notes.collectAsStateWithLifecycle().value, trying = workshop.trying.collectAsStateWithLifecycle().value,
     )
     val actions = remember(model, workshop) {
         InitiationActions(
@@ -251,7 +252,7 @@ private fun Senses(state: WorkshopState, models: ModelActions, actions: Initiati
             ImportCard(state.importing, actions.cancelImport, actions.dismissImport)
             EngineCard(state)
             Heading(Glyphs.Ear, "Ἀκοή", "Το μοντέλο που γράφει όσα ακούω", Ink.Teal)
-            ModelSection(ModelKind.Speech, own, copying, models)
+            ModelSection(ModelKind.Speech, own, copying, models, notes = state.notes, trying = state.trying)
             Heading(Glyphs.Mind, "Νοῦς", "Το μοντέλο που σκέφτεται και απαντά")
             ModelSection(ModelKind.Chat, own, copying, models)
         }

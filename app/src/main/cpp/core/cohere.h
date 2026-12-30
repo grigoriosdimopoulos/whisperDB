@@ -65,6 +65,10 @@ public:
     // When each word was said.
     bool words(const Reading & reading, const ReadOptions & options, std::vector<HeardWord> & out);
 
+    // The last piece failed because what was computed for it are no numbers any more: the file is
+    // damaged, or this processor does something wrong. The sound has nothing to do with it.
+    bool broken() const;
+
     // The output of the encoder for the last piece, for comparison with the reference.
     bool encoded(std::vector<float> & out, int & frames, int & width) const;
 

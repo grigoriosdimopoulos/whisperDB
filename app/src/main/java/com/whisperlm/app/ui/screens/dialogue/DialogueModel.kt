@@ -15,6 +15,8 @@ import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.Person
 import com.whisperlm.app.memory.Mnemosyne
+import com.whisperlm.app.ml.models.ModelKind
+import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.processing.Processor
 import com.whisperlm.app.processing.Progress
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -58,6 +61,7 @@ class DialogueModel @AssistedInject constructor(
     private val files: AppFiles,
     private val mnemosyne: Mnemosyne,
     settings: AppSettings,
+    models: ModelStore,
 ) : ViewModel() {
     @AssistedFactory
     interface Factory {
@@ -80,6 +84,10 @@ class DialogueModel @AssistedInject constructor(
     /** Whether the hearing model that is given all of a recording knows the language that is spoken: only then is it worth pointing to. */
     val sharpKnows: StateFlow<Boolean> = settings.settings.map { it.language in Recommended.SHARP_LANGUAGES }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** What the hearing model in use is called: the one that will listen when somebody asks for this conversation again. */
+    val hearsWith: StateFlow<String?> = models.models.map { all -> all.firstOrNull { it.kind == ModelKind.Speech && it.active }?.let { Recommended.title(it) } }
+        .flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** «Μήπως είναι η Μαρία;» for voices without a name. */
     val guesses: StateFlow<Map<Int, Person>> = combine(

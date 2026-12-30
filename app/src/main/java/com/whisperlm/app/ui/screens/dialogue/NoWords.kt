@@ -26,8 +26,8 @@ class NoWords(val title: String, val body: String, val detail: String? = null) {
             heard.spoken -> NoWords(
                 "Το μοντέλο δεν έγραψε τίποτα",
                 "Ο ανιχνευτής άκουσε φωνές σε ${Format.time(heard.voiceMs)} από τα ${Format.time(heard.totalMs)}, καθαρά πάνω από τον θόρυβο, " +
-                    "κι όμως το μοντέλο ακοής δεν έγραψε ούτε λέξη. Αν δεν είναι μουσική ή τραγούδι, μάλλον φταίει το μοντέλο και όχι " +
-                    "η ηχογράφηση: δοκίμασε άλλο μοντέλο στο Εργαστήριον, ή κατέβασε ξανά το αρχείο του.",
+                    "κι όμως το μοντέλο ακοής δεν έγραψε ούτε λέξη. Αν δεν είναι μουσική ή τραγούδι, δοκίμασε άλλο μοντέλο: " +
+                    "στο Εργαστήριον θα βρεις κι άλλα, και η «Δοκιμή» εκεί δείχνει ποια δουλεύουν σε αυτό το κινητό.",
                 numbers(heard),
             )
             sharpEar -> NoWords(
@@ -87,6 +87,8 @@ class NoWords(val title: String, val body: String, val detail: String? = null) {
             "χωρίς ήχο ${Format.time(heard.silentMs)}".takeIf { heard.silentMs >= 1_000 },
             "στάθμη ${heard.quietDb} dB" + if (heard.voiceDb != 0) ", φωνές ${heard.voiceDb} dB" else "",
             "δεύτερη ακρόαση".takeIf { heard.twice },
+            // Rounded up: a look that took less than a second took some time all the same.
+            "χρόνος ακρόασης ${Format.time(heard.wordsMs + 999)}".takeIf { heard.wordsMs > 0 },
         ).joinToString(" · ")
     }
 }

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -27,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -42,18 +45,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.whisperlm.app.core.settings.EarNote
+import com.whisperlm.app.domain.Trial
 import com.whisperlm.app.ml.models.ModelFile
 import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.models.Recommended
+import com.whisperlm.app.processing.Trying
 import com.whisperlm.app.ui.components.AxonProgress
 import com.whisperlm.app.ui.components.ButtonStyle
 import com.whisperlm.app.ui.components.ForgetSheet
+import com.whisperlm.app.ui.components.Format
 import com.whisperlm.app.ui.components.Glass
 import com.whisperlm.app.ui.components.GlyphButton
 import com.whisperlm.app.ui.components.Glyphs
 import com.whisperlm.app.ui.components.InkButton
+import com.whisperlm.app.ui.components.InkChip
 import com.whisperlm.app.ui.components.LocalMessages
 import com.whisperlm.app.ui.components.Messages
 import com.whisperlm.app.ui.components.halo
@@ -69,18 +77,29 @@ class ModelActions(
     val download: (Recommended) -> Unit = {},
     val activate: (ModelFile) -> Unit = {},
     val delete: (ModelFile) -> Unit = {},
+    /** Lets a hearing model listen to a recording whose words are known; null where that is not offered. */
+    val tryOut: ((ModelFile) -> Unit)? = null,
 )
 
 /** The file picker and the way to the browser, for every place where models are chosen. */
 @Composable
-fun rememberModelActions(add: (List<Uri>) -> Unit, activate: (ModelFile) -> Unit, delete: (ModelFile) -> Unit): ModelActions {
+fun rememberModelActions(add: (List<Uri>) -> Unit, activate: (ModelFile) -> Unit, delete: (ModelFile) -> Unit, tryOut: ((ModelFile) -> Unit)? = null): ModelActions {
     val context = LocalContext.current
     val messages = LocalMessages.current
-    // Model files have no type of their own that every phone knows.
-    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) add(it) }
+    val files = rememberLauncherForActivityResult(remember { PickFromDownloads() }) { if (it.isNotEmpty()) add(it) }
     return remember(context, messages) {
-        ModelActions({ files.launch(arrayOf("*/*")) }, { openInBrowser(context, it, messages) }, activate, delete)
+        // Model files have no type of their own that every phone knows.
+        ModelActions({ files.launch(arrayOf("*/*")) }, { openInBrowser(context, it, messages) }, activate, delete, tryOut)
     }
+}
+
+/**
+ * The file picker of the phone, opened in the folder where browsers leave what they download.
+ * A phone that does not know this folder opens the picker where it was the last time.
+ */
+internal class PickFromDownloads : ActivityResultContracts.OpenMultipleDocuments() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"))
 }
 
 private fun openInBrowser(context: Context, model: Recommended, messages: Messages) {
@@ -93,73 +112,105 @@ private fun openInBrowser(context: Context, model: Recommended, messages: Messag
 }
 
 /**
- * One sense of the app: the models it has, the one in use, and how to get another.
+ * One sense of the app: the models it has, the one in use, and others that are worth trying.
  *
  * @param dull there is something much better than the one in use, which is worth saying
+ * @param notes what this phone has found out about its hearing models, by the name of their file
+ * @param trying the one that is being tried right now
+ * @param occupied something else keeps the phone so busy that a trial has to wait
+ * @param foreign the language that is spoken here is one that only Whisper knows: Whisper is offered first,
+ *   and nothing is said about mistakes, which were counted in Greek
  */
 @Composable
-fun ModelSection(kind: ModelKind, models: List<ModelFile>, busy: Boolean, actions: ModelActions, dull: Boolean = false) {
+fun ModelSection(
+    kind: ModelKind, models: List<ModelFile>, busy: Boolean, actions: ModelActions, dull: Boolean = false, notes: Map<String, EarNote> = emptyMap(), trying: Trying? = null,
+    occupied: Boolean = false, foreign: Boolean = false,
+) {
     val own = models.filter { it.kind == kind }
     val color = if (kind == ModelKind.Speech) Ink.Teal else Ink.Gold
     var forget by remember { mutableStateOf<ModelFile?>(null) }
-    var open by rememberSaveable { mutableStateOf(false) }
-    // After a visit to the browser the next step lights up.
-    var visited by rememberSaveable { mutableStateOf(false) }
-    val showAll = open || own.isEmpty() || dull
+    var more by rememberSaveable { mutableStateOf(false) }
+    // After a visit to the browser the next step lights up, until a file is here that was not here then.
+    var before by rememberSaveable { mutableStateOf<String?>(null) }
+    val visited = before?.split('/')?.let { was -> own.all { it.name in was } } == true
+    LaunchedEffect(visited) { if (!visited) before = null }
+    val known = remember(own) { own.associateWith { Recommended.of(it) } }
+    // What is on the phone already is not offered again.
+    val missing = Recommended.of(kind).filter { it !in known.values }
+    val (leading, others) = missing.partition { if (foreign && kind == ModelKind.Speech) it.whisper else it.first }
+    val offered = leading.isNotEmpty() || (more && others.isNotEmpty())
+    val errors = { model: Recommended? -> model?.errors.takeUnless { foreign } }
+    val measured = known.values.any { errors(it) != null } || leading.any { errors(it) != null } || (more && others.any { errors(it) != null })
+    val messages = LocalMessages.current
+    val waits = occupied || trying != null
+    val tryOut = actions.tryOut?.let { start ->
+        { model: ModelFile -> if (waits) messages.show("Τώρα έχω άλλη δουλειά. Δοκίμασε μόλις τελειώσω.", Glyphs.Ear) else start(model) }
+    }
+    val download = { option: Recommended ->
+        before = own.joinToString("/") { it.name }
+        actions.download(option)
+    }
 
     Glass(Modifier.fillMaxWidth(), accent = if (own.any { it.active }) color else Color.White) {
         Column(Modifier.padding(vertical = 8.dp).animateContentSize(spring(0.9f, 400f))) {
-            for (model in own) ModelRow(model, color, { actions.activate(model) }, { forget = model })
+            for (model in own) {
+                ModelRow(model, known[model]?.title, errors(known[model]), color, { actions.activate(model) }, { forget = model }) {
+                    if (kind == ModelKind.Speech) Experience(model, notes[model.name] ?: EarNote(), trying, tryOut?.let { { it(model) } }, waits, color)
+                }
+            }
+            if (kind == ModelKind.Speech && own.isNotEmpty() && (tryOut != null || own.any { notes[it.name]?.trial != null })) {
+                Text(
+                    "Στη δοκιμή ένα μοντέλο ακούει τρεις ελληνικές προτάσεις που τις ξέρω, σαν να διαβάζονται από μακριά, και μετράω πόσες από τις ${Trial.WORDS} λέξεις γράφει σωστά. " +
+                        "Σε υπολογιστή το Cohere Transcribe 2 γράφει τις ${Trial.LARGE_WRITES} και το Nano τις ${Trial.NANO_WRITES}: αν εδώ βγουν πολύ λιγότερες, κάτι στο κινητό το εμποδίζει.",
+                    Modifier.padding(start = 58.dp, end = 16.dp, top = 2.dp, bottom = 4.dp), style = MaterialTheme.typography.labelSmall, color = Ink.Faint,
+                )
+            }
             if (own.isEmpty()) {
                 Text(
                     if (kind == ModelKind.Speech) "Δεν έχω ακόμα ακοή. Χρειάζομαι ένα μοντέλο ακοής για να γράφω όσα ακούω." else "Δεν έχω ακόμα νου. Χρειάζομαι ένα μοντέλο συνομιλίας (αρχείο .gguf) για να απαντώ.",
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = Ink.Text,
                 )
             }
-            AnimatedVisibility(showAll, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                Column {
-                    if (dull) {
-                        Text(
-                            "Αυτό το μοντέλο χάνει λόγια που λέγονται από μακριά και γράφει λέξεις που δεν υπάρχουν. Το Cohere Transcribe 2 ακούει πολύ καλύτερα, και ψάχνει κάθε λέξη στο λεξικό.",
-                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = Ink.Text,
-                        )
-                    }
-                    Step(1, "Κατέβασε ένα με τον περιηγητή", color)
-                    for (option in Recommended.of(kind)) {
-                        if (own.any { it.name == option.fileName }) continue
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 6.dp).touchable(RoundedCornerShape(18.dp), "Άνοιγμα στον περιηγητή", glow = color) {
-                                visited = true
-                                actions.download(option)
-                            }.padding(start = 34.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("${option.title} · ${option.size}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
-                                Text(option.why, style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
-                            }
-                            Icon(Glyphs.Down, null, Modifier.padding(start = 10.dp).size(20.dp), tint = color)
-                        }
-                    }
-                    Step(2, "Γύρνα εδώ και διάλεξε το αρχείο", color)
+            if (dull) {
+                Text(
+                    "Αυτό το μοντέλο χάνει λόγια που λέγονται από μακριά και γράφει λέξεις που δεν υπάρχουν. Το Cohere Transcribe 2 ακούει πολύ καλύτερα, και ψάχνει κάθε λέξη στο λεξικό.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = Ink.Text,
+                )
+            }
+            if (offered) Step(1, "Κατέβασε ένα με τον περιηγητή", color)
+            for (option in leading) Suggestion(option, errors(option), color) { download(option) }
+            AnimatedVisibility(more, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                Column { for (option in others) Suggestion(option, errors(option), color) { download(option) } }
+            }
+            if (others.isNotEmpty() && !more) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp).touchable(RoundedCornerShape(18.dp), glow = color) { more = true }
+                        .padding(start = 34.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (leading.isEmpty()) "Άλλα μοντέλα για δοκιμή" else "Κι άλλα για δοκιμή", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink.Soft)
+                    Icon(Glyphs.Plus, null, Modifier.padding(start = 10.dp).size(20.dp), tint = Ink.Soft)
                 }
             }
+            if (measured) {
+                Text(
+                    "Τα λάθη μετρήθηκαν με τη μηχανή αυτής της εφαρμογής, σε ελληνικά που διαβάζονται, σαν από τρία μέτρα μακριά. Σε ζωντανή κουβέντα περίμενε περισσότερα.",
+                    Modifier.padding(start = 40.dp, end = 16.dp, top = 6.dp, bottom = 2.dp), style = MaterialTheme.typography.labelSmall, color = Ink.Faint,
+                )
+            }
+            if (offered) Step(2, "Γύρνα εδώ και διάλεξε το αρχείο", color)
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (showAll) {
-                    val lit = visited && (own.isEmpty() || dull) && !busy
-                    val phase = rememberPulse(2_600)
-                    InkButton(
-                        "Επιλογή αρχείου", actions.pick, Modifier.weight(1f).then(if (lit) Modifier.signalEdge(color, 30.dp, phase) else Modifier), icon = Glyphs.Import, enabled = !busy,
-                        style = if (own.isEmpty() || dull) ButtonStyle.Signal else ButtonStyle.Quiet,
-                    )
-                } else {
-                    InkButton("Άλλο μοντέλο", { open = true }, Modifier.weight(1f), icon = Glyphs.Plus, style = ButtonStyle.Quiet)
-                }
+                val lit = visited && !busy
+                val phase = rememberPulse(2_600)
+                InkButton(
+                    "Επιλογή αρχείου", actions.pick, Modifier.weight(1f).then(if (lit) Modifier.signalEdge(color, 30.dp, phase) else Modifier), icon = Glyphs.Import, enabled = !busy,
+                    style = if (own.isEmpty() || dull || visited) ButtonStyle.Signal else ButtonStyle.Quiet,
+                )
             }
         }
     }
     forget?.let { model ->
-        ForgetSheet("Να διαγραφεί το «${model.name}»;", "Θα ελευθερωθούν ${ModelStore.gigabytes(model.sizeBytes)}. Μπορείς να το ξαναφέρεις από το αρχείο του.", { forget = null }) { actions.delete(model) }
+        ForgetSheet("Να διαγραφεί το «${known[model]?.title ?: model.name}»;", "Θα ελευθερωθούν ${ModelStore.gigabytes(model.sizeBytes)}. Μπορείς να το ξαναφέρεις από το αρχείο του.", { forget = null }) { actions.delete(model) }
     }
 }
 
@@ -172,8 +223,31 @@ private fun Step(number: Int, text: String, color: Color) {
     }
 }
 
+/** A model to try: a touch opens its file in the browser, which downloads it. [errors] are its wrong words in a hundred, when that is worth saying. */
 @Composable
-private fun ModelRow(model: ModelFile, color: Color, onChoose: () -> Unit, onDelete: () -> Unit) {
+private fun Suggestion(option: Recommended, errors: Int?, color: Color, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp).touchable(RoundedCornerShape(18.dp), "Άνοιγμα στον περιηγητή", glow = color, onClick = onClick)
+            .padding(start = 34.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            // The number and its unit stay on one line.
+            Text("${option.title} · ${option.size.replace(' ', '\u00A0')}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+            errors?.let { Text(mistakes(it), style = MaterialTheme.typography.bodySmall, color = color) }
+            Text(option.why, style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
+        }
+        Icon(Glyphs.Down, null, Modifier.padding(start = 10.dp).size(20.dp), tint = color)
+    }
+}
+
+/**
+ * @param title what the model is called, when it is one of those that are suggested
+ * @param errors its wrong words in a hundred, when they were counted and are worth saying
+ * @param more what else there is to say about it
+ */
+@Composable
+private fun ModelRow(model: ModelFile, title: String?, errors: Int?, color: Color, onChoose: () -> Unit, onDelete: () -> Unit, more: @Composable () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 6.dp).touchable(RoundedCornerShape(18.dp), "Χρήση αυτού του μοντέλου", role = Role.RadioButton, glow = color, onClick = onChoose)
             .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
@@ -181,11 +255,57 @@ private fun ModelRow(model: ModelFile, color: Color, onChoose: () -> Unit, onDel
     ) {
         LivingDot(model.active, color)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(model.name.removeSuffix(".gguf").removeSuffix(".bin"), style = MaterialTheme.typography.titleSmall, color = if (model.active) Ink.Text else Ink.Soft, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                title ?: model.name.removeSuffix(".gguf").removeSuffix(".bin"), style = MaterialTheme.typography.titleSmall, color = if (model.active) Ink.Text else Ink.Soft,
+                // A name that was chosen for people is short and is shown whole, also in large letters.
+                maxLines = if (title != null) 4 else 2, overflow = TextOverflow.Ellipsis,
+            )
             Text(ModelStore.gigabytes(model.sizeBytes) + if (model.active) " · σε χρήση" else "", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
+            errors?.let { Text(mistakes(it), style = MaterialTheme.typography.bodySmall, color = Ink.Faint) }
+            more()
         }
         GlyphButton(Glyphs.Trash, "Διαγραφή", onDelete, tint = Ink.Faint, glyphSize = 19.dp)
     }
+}
+
+private fun mistakes(inAHundred: Int) = "${Format.count(inAHundred, "λάθος", "λάθη")} στις 100 λέξεις"
+
+/**
+ * How a hearing model has done on this phone, and the way to try it.
+ *
+ * @param onTry null where a trial cannot be asked for
+ * @param waits there is other work now, and a touch only says so
+ */
+@Composable
+private fun Experience(model: ModelFile, note: EarNote, trying: Trying?, onTry: (() -> Unit)?, waits: Boolean, color: Color) {
+    note.pace?.let { Text(paceInWords(it), style = MaterialTheme.typography.bodySmall, color = Ink.Faint) }
+    val running = trying?.takeIf { it.model == model.name }
+    if (running != null) {
+        Text("Ακούει τρεις έτοιμες προτάσεις…", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = color)
+        AxonProgress(running.fraction, Modifier.padding(top = 2.dp, bottom = 4.dp), color, 4.dp)
+        return
+    }
+    note.trial?.let { Text(trialInWords(it, model.sharp), style = MaterialTheme.typography.bodySmall, color = if (it.failed(model.sharp)) Ink.Coral else color) }
+    if (onTry != null) {
+        InkChip(if (note.trial == null) "Δοκιμή" else "Δοκιμή ξανά", Modifier.padding(top = 6.dp, bottom = 4.dp).alpha(if (waits) 0.45f else 1f), icon = Glyphs.Ear, accent = color, onClick = onTry)
+    }
+}
+
+/** How long a hearing model has needed on this phone for a minute of what it was given, for whoever compares two of them. */
+internal fun paceInWords(seconds: Int): String = "Εδώ θέλει " + when {
+    // A number and its unit stay on one line.
+    seconds < 60 -> Format.count(seconds, "δευτερόλεπτο", "δευτερόλεπτα").replace(' ', '\u00A0')
+    seconds < 3_600 && seconds % 60 > 0 -> "${Format.time(seconds * 1000L)}\u00A0λεπτά"
+    else -> Format.length(seconds * 1000L)
+} + " για κάθε λεπτό που ακούει"
+
+/** What came of a trial. Only a model that is known to be good at Greek is judged by it. */
+internal fun trialInWords(trial: Trial, sharp: Boolean): String = when (trial.end) {
+    Trial.End.Done -> "Στη δοκιμή έγραψε σωστά ${trial.right} από τις ${Trial.WORDS} λέξεις" +
+        if (trial.failed(sharp)) ". Δεν δουλεύει σωστά σε αυτό το κινητό: κατέβασε ξανά το αρχείο του, ή διάλεξε άλλο." else ""
+    Trial.End.Unreadable -> "Το αρχείο του δεν διαβάζεται, μάλλον δεν κατέβηκε ολόκληρο. Κατέβασέ το ξανά."
+    Trial.End.Broken -> "Σταμάτησε από σφάλμα. Κατέβασε ξανά το αρχείο του, ή διάλεξε άλλο."
+    Trial.End.Fatal -> "Όσο άκουγε, η εφαρμογή έκλεισε απότομα. Μάλλον δεν του φτάνει η μνήμη του κινητού: διάλεξε ένα μικρότερο."
 }
 
 /** A cell that is awake or asleep. */

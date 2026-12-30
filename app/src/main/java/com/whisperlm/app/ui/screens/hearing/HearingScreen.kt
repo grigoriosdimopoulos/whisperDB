@@ -344,7 +344,7 @@ fun Progress?.describe(): String = when (this?.stage) {
     Stage.Queued -> "Περιμένει τη σειρά της"
     Stage.NeedsModel -> "Περιμένει μοντέλο ακοής"
     Stage.Voices -> "Ξεχωρίζω τις φωνές… ${(fraction * 100).toInt()}%"
-    Stage.Words -> "${if (again) "Την ακούω ξανά, ολόκληρη" else "Γράφω όσα ειπώθηκαν"}… ${(fraction * 100).toInt()}%"
+    Stage.Words -> if (trying) "Δοκιμάζω το μοντέλο ακοής…" else "${if (again) "Την ακούω ξανά, ολόκληρη" else "Γράφω όσα ειπώθηκαν"}… ${(fraction * 100).toInt()}%"
     Stage.Storing -> "Αποθηκεύω"
 }
 

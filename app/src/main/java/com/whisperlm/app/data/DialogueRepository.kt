@@ -9,13 +9,14 @@ import com.whisperlm.app.core.database.MnemeDatabase
 import com.whisperlm.app.core.database.SegmentEntity
 import com.whisperlm.app.core.database.SpeakerEntity
 import com.whisperlm.app.core.database.VoiceSampleEntity
+import com.whisperlm.app.core.database.Written
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.domain.Heard
 import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.WordMark
 import com.whisperlm.app.memory.MemoryLine
-import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.ml.speaker.VoicePrint
 import java.io.File
 import javax.inject.Inject
@@ -75,10 +76,15 @@ class DialogueRepository @Inject constructor(private val database: MnemeDatabase
      * stays as it is, and the answer is false.
      */
     suspend fun saveResult(id: Long, result: ProcessedDialogue): Boolean = database.withTransaction {
-        if (dao.get(id) == null) return@withTransaction true // deleted while we were listening
+        val before = dao.get(id) ?: return@withTransaction true // deleted while we were listening
         if (result.lines.isEmpty() && dao.countSegments(id) > 0) {
-            // That the sharper ear has listened is remembered, or it would be offered this recording for ever.
-            dao.keepText(id, result.ear.takeIf(ModelStore::wasSharp))
+            if (Recommended.rank(result.ear) < Recommended.rank(before.ear)) {
+                // That the better ear has listened is remembered, or it would be offered this recording for ever.
+                // The text is not its work, so how long the one before it took is no longer said of anybody.
+                dao.keepText(id, result.ear, Heard.decode(before.heard)?.copy(voicesMs = 0, wordsMs = 0)?.encoded())
+            } else {
+                dao.keepText(id)
+            }
             return@withTransaction false
         }
         val names = namesBefore(id, result.lines)
@@ -120,6 +126,22 @@ class DialogueRepository @Inject constructor(private val database: MnemeDatabase
 
     /** Forgets that some recordings were to be listened to again, and says which. */
     suspend fun leaveAsTheyAre(): Set<Long> = database.withTransaction { dao.toHearAgain().toSet().also { dao.leaveAsTheyAre() } }
+
+    /**
+     * The same for those alone whose text is [goodEnough]. What has no text has nothing to lose and goes on waiting,
+     * and so does [except], which is being written down.
+     */
+    suspend fun leaveAsTheyAre(except: Long?, goodEnough: (Written) -> Boolean): Set<Long> = database.withTransaction {
+        dao.writtenAndWaiting().filter { it.id != except && goodEnough(it) }.map { it.id }.toSet().also { ids -> ids.chunked(500).forEach { dao.leaveAsTheyAre(it) } }
+    }
+
+    /** Those that could not be written down wait for their turn once more. Says which. */
+    suspend fun retryFailed(): Set<Long> = database.withTransaction { dao.failedIds().toSet().also { dao.retryFailed() } }
+
+    suspend fun hasText(id: Long): Boolean = dao.countSegments(id) > 0
+
+    /** Whether a hearing model of this name has written a text here itself: then it works on this phone. */
+    suspend fun hasTextBy(ear: String): Boolean = dao.heardWithTextBy(ear).any(Heard::wroteIt)
 
     suspend fun rename(id: Long, title: String, recordedAt: Long) = dao.updateDetails(id, title.trim(), recordedAt)
 

@@ -49,6 +49,7 @@ private val PARTS = listOf(
     Part("whisper.cpp", "Η ακοή με τα μοντέλα Whisper", "MIT", "whisper.cpp.txt"),
     Part("elspell", "Το ελληνικό λεξικό: 827 χιλιάδες λέξεις και μορφές τους", "MPL 1.1", "elspell.txt"),
     Part("FrequencyWords", "Λέξεις της καθομιλουμένης, από υποτίτλους ταινιών", "CC BY-SA 4.0", "frequencywords.txt"),
+    Part("FLEURS", "Τρεις ελληνικές προτάσεις, για τη δοκιμή των μοντέλων ακοής", "CC BY 4.0", "fleurs.txt"),
     Part("Silero VAD", "Βρίσκει πού υπάρχει ομιλία", "MIT", "silero-vad.txt"),
     Part("pyannote segmentation 3.0", "Βρίσκει πότε αλλάζει η φωνή", "MIT", "pyannote.txt"),
     Part("WeSpeaker CAM++", "Αναγνωρίζει ποιος μιλά. Έμαθε από το VoxCeleb (CC BY 4.0).", "Apache 2.0", APACHE),
