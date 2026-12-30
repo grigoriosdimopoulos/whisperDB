@@ -32,6 +32,7 @@ struct HeardWord {
     int64_t t0_ms = 0;      // from the start of the piece
     int64_t t1_ms = 0;
     float confidence = 0;   // probability of its least certain part, less for a word that no dictionary has
+    bool strange = false;   // no dictionary has it
 };
 
 // Cohere Transcribe 2, a speech model that knows Greek: an encoder of 24 or 48

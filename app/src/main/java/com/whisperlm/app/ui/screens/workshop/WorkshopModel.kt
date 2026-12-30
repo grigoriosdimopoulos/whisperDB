@@ -125,6 +125,14 @@ class WorkshopModel @Inject constructor(
         }
     }
 
+    fun listenAlong(model: ModelFile, listens: Boolean) {
+        viewModelScope.launch { settings.setCouncil(model.name, listens) }
+    }
+
+    fun setJudge(value: Boolean) {
+        viewModelScope.launch { settings.setJudge(value) }
+    }
+
     fun tryOut(model: ModelFile) {
         tryout.start(model)
     }

@@ -100,6 +100,11 @@ public:
     // answer does not have to wait for it.
     bool warm_up(const std::vector<ChatMessage> & messages);
 
+    // How likely each of several texts is after what stands before it, as the logarithm of its probability.
+    // The model only reads here, and what the texts have in common it reads once. Empty when it was stopped
+    // or went wrong, or when they are too long.
+    std::vector<float> weigh(const std::string & before, const std::vector<std::string> & texts);
+
     void set_threads(int threads, int threads_batch);
     BenchResult bench(int prompt_tokens, int output_tokens);
 
@@ -118,7 +123,7 @@ private:
     // Brings the context to exactly `tokens`, reusing the common prefix.
     // Returns 0 on success, otherwise the llama_process() code.
     int  sync_locked(const std::vector<llama_token> & tokens, const std::function<bool(int, int)> & on_prompt, int & reused);
-    int  decode_locked(const llama_token * tokens, int n, bool logits_last);
+    int  decode_locked(const llama_token * tokens, int n, bool logits_last, bool logits_all = false);
     void trim_cache_locked(size_t keep);
 
     std::mutex mutex_;

@@ -181,6 +181,21 @@ Java_com_whisperlm_app_ml_llm_LlamaNative_nativeGenerate(JNIEnv * env, jclass, j
     return out;
 }
 
+// One number for every text, or none at all.
+JNIEXPORT jfloatArray JNICALL
+Java_com_whisperlm_app_ml_llm_LlamaNative_nativeWeigh(JNIEnv * env, jclass, jbyteArray before, jobjectArray texts) {
+    std::vector<std::string> list;
+    for (jsize i = 0; i < env->GetArrayLength(texts); ++i) {
+        auto text = (jbyteArray) env->GetObjectArrayElement(texts, i);
+        list.push_back(to_string(env, text));
+        env->DeleteLocalRef(text);
+    }
+    const std::vector<float> values = engine().weigh(to_string(env, before), list);
+    jfloatArray out = env->NewFloatArray((jsize) values.size());
+    env->SetFloatArrayRegion(out, 0, (jsize) values.size(), values.data());
+    return out;
+}
+
 // Prompt speed, output speed, then the tokens of a short greedy continuation.
 JNIEXPORT jfloatArray JNICALL
 Java_com_whisperlm_app_ml_llm_LlamaNative_nativeBench(JNIEnv * env, jclass, jint prompt_tokens, jint output_tokens) {

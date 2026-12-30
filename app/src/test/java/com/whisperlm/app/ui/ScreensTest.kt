@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -197,7 +198,7 @@ class ScreensTest {
             says("Θα την ακούσει το Cohere Transcribe 2. Οι διορθώσεις που έκανες στο κείμενο θα αντικατασταθούν.")
         },
     ) {
-        val heard = Heard(1_504_000, 1_480_000, 1_390_000, 0, 44, 2, 2_610, -52, -31, clear = true, twice = false, voicesMs = 41_000, wordsMs = 193_000)
+        val heard = Heard(1_504_000, 1_480_000, 1_390_000, 0, 44, 2, 2_610, -52, -31, clear = true, twice = false, voicesMs = 41_000, wordsMs = 193_000, along = 1, judged = true, settled = 4)
         DialogueContent(
             DialogueView(Sample.dialogues[0].copy(ear = "cohere-transcribe-2.0-nano-Q4_K_M.gguf", heard = heard), Sample.lines, known = Sample.people, hearsWith = "Cohere Transcribe 2"),
             mutableStateOf(PlaybackState(File("a"), false, 0, 1_504_000)), -1, DialogueActions(),
@@ -367,7 +368,7 @@ class ScreensTest {
         WorkshopContent(workshop.copy(models = nano, notes = mapOf("cohere-transcribe-2.0-nano-Q4_K_M _1_.gguf" to EarNote(9, Trial(36, 39)))), withTrial, WorkshopActions())
     }
 
-    private val withTrial = ModelActions(tryOut = { })
+    private val withTrial = ModelActions(tryOut = { }, listenAlong = { _, _ -> }, judge = { })
     private val both = Sample.models + ModelFile(ModelKind.Speech, Sample.sized("cohere-transcribe-2.0-nano-Q4_K_M.gguf", 334_728_224), false, sharp = true)
 
     /** Both are here and have worked: each says how long it took on this phone. */
@@ -380,12 +381,32 @@ class ScreensTest {
             says("Άλλα μοντέλα για δοκιμή")
             says("Πιο αδύναμη ακοή έγραψε 6 συνομιλίες")
             says("Άκουσέ τες ξανά")
+            says("Να ακούει μαζί")
         },
     ) {
         WorkshopContent(
             workshop.copy(models = both, dull = 6, notes = mapOf("cohere-transcribe-2.0-Q4_K_M.gguf" to EarNote(27, Trial(38, 40)), "cohere-transcribe-2.0-nano-Q4_K_M.gguf" to EarNote(9))),
             withTrial, WorkshopActions(),
         )
+    }
+
+    /** They listen together, and the brain has a say. One touch leaves the brain out, another the second model. */
+    @Test fun workshopTogether() {
+        val done = ArrayList<String>()
+        shot(
+            "workshop-together",
+            then = {
+                says("Ακούει μαζί")
+                rule.onNodeWithText("Ακούει μαζί").performScrollTo().performClick()
+                rule.onNodeWithText("Κρίνει και ο νους").performScrollTo().performClick()
+                assertEquals(listOf("cohere-transcribe-2.0-nano-Q4_K_M.gguf false", "judge false"), done)
+            },
+        ) {
+            WorkshopContent(
+                workshop.copy(models = both, settings = Settings(language = "el", council = setOf("cohere-transcribe-2.0-nano-Q4_K_M.gguf"))),
+                ModelActions(tryOut = { }, listenAlong = { model, listens -> done += "${model.name} $listens" }, judge = { done += "judge $it" }), WorkshopActions(),
+            )
+        }
     }
 
     /** One of them does not work on this phone, and the other one is being tried. */

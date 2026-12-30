@@ -38,6 +38,7 @@ struct Word {
     int64_t t1_ms = 0;
     std::string text;       // with a space in front of it
     float confidence = 1;   // how sure the model was of its least certain part
+    bool strange = false;   // no dictionary has it
 };
 
 struct Segment {
@@ -46,6 +47,9 @@ struct Segment {
     float   no_speech = 0;
     float   confidence = 0;  // mean token probability
     std::vector<Word> words;
+    int     piece = 0;       // the piece of sound it was heard in (Cohere only)
+    int     reading = 0;     // 0 for what was written down, above that for what could have been: see SttConfig::doubts
+    float   score = 0;       // how likely the model finds this reading of the piece, in nats
 };
 
 struct SttConfig {
@@ -57,6 +61,7 @@ struct SttConfig {
     int  threads = 0;            // 0: as many as this phone has fast cores to spare
     int  beams = 4;              // readings of the sound that are followed side by side
     SpellingPrice price{8, 2};   // what an unknown word costs, in nats
+    bool doubts = false;         // hand out the other readings of every piece as well, for somebody else to choose from (Cohere only)
     int64_t ticket = 0;          // who asked: cancel(ticket) stops this work and no other. 0: nobody in particular
 };
 

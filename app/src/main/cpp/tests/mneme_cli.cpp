@@ -10,6 +10,7 @@
 //   mneme_cli try   model.gguf language "beams,word,name" ... -- a.wav b.wav ...
 //                   (all readings for every setting; the sound is listened to only once)
 //   mneme_cli weigh model.gguf < lines                 (how likely is each line as text: log-probability, tokens)
+//   mneme_cli judge model.gguf < lines                 (the same as the app does it: each line after what stands in the first one)
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -137,6 +138,7 @@ static int stt(const std::string & model, const std::string & vad, const std::st
     if (const char * price = std::getenv("MNEME_PRICE")) {  // "4,2": an unknown word, an unknown name
         std::sscanf(price, "%f,%f", &config.price.word, &config.price.name);
     }
+    config.doubts = std::getenv("MNEME_DOUBTS") != nullptr;  // the other readings as well, with a ~ in front
     SttSink sink;
     float last = 0;
     bool monotonic = true;
@@ -154,6 +156,9 @@ static int stt(const std::string & model, const std::string & vad, const std::st
         }
     };
     sink.on_segment = [&](const Segment & s) {
+        if (config.doubts) {
+            std::printf("%s%d/%d %.2f ", s.reading ? "~" : "", s.piece, s.reading, s.score);
+        }
         std::printf("[%7.2f - %7.2f] ns=%.2f p=%.2f ", s.t0_ms / 1000.0, s.t1_ms / 1000.0, s.no_speech, s.confidence);
         for (const Word & w : s.words) {
             std::printf("%s", w.text.c_str());
@@ -161,8 +166,8 @@ static int stt(const std::string & model, const std::string & vad, const std::st
         std::printf("\n");
         if (std::getenv("MNEME_WORDS")) {
             for (const Word & w : s.words) {
-                std::printf("      %7.2f %7.2f %4.2f%s\n", w.t0_ms / 1000.0, w.t1_ms / 1000.0, w.confidence,
-                            w.text.c_str());
+                std::printf("      %7.2f %7.2f %4.2f%s%s\n", w.t0_ms / 1000.0, w.t1_ms / 1000.0, w.confidence,
+                            w.text.c_str(), w.strange ? "   ?" : "");
             }
         }
     };
@@ -446,6 +451,31 @@ static int weigh(const std::string & path) {
     return 0;
 }
 
+static int judge(const std::string & path) {
+    LlmEngine engine;
+    LlmConfig config;
+    config.model_path = path;
+    std::string error;
+    if (!engine.load(config, nullptr, error)) {
+        std::fprintf(stderr, "load failed: %s\n", error.c_str());
+        return 1;
+    }
+    std::string before;
+    std::getline(std::cin, before);
+    std::vector<std::string> texts;
+    for (std::string line; std::getline(std::cin, line);) {
+        texts.push_back(" " + line);
+    }
+    const auto t = std::chrono::steady_clock::now();
+    const std::vector<float> values = engine.weigh(before, texts);
+    for (float v : values) {
+        std::printf("%.4f\n", v);
+    }
+    std::fprintf(stderr, "%zu of %zu texts, %.2f s\n", values.size(), texts.size(),
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
+    return values.size() == texts.size() ? 0 : 1;
+}
+
 int main(int argc, char ** argv) {
     redirect_library_logs();
     if (argc < 3 || !load_cpu_backend(lib_dir())) {
@@ -471,6 +501,9 @@ int main(int argc, char ** argv) {
     }
     if (mode == "try" && argc > 4) {
         return try_settings(argv[2], argv[3], argc - 4, argv + 4);
+    }
+    if (mode == "judge") {
+        return judge(argv[2]);
     }
     if (mode == "weigh") {
         return weigh(argv[2]);

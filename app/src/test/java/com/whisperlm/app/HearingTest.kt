@@ -629,6 +629,23 @@ class HearingTest {
         assertTrue(notes.all.first().isEmpty())
     }
 
+    @Test fun whoListensAlongIsRememberedUntilItsFileGoes() = runTest {
+        val settings = AppSettings(context)
+        val store = ModelStore(context, AppFiles(context), settings, EarNotes(context))
+        val whisper = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN).putInt(0x67676d6c).putInt(51_866).array()
+        suspend fun bring(name: String) = store.add(Uri.fromFile(File(context.cacheDir, name).apply { writeBytes(whisper) }), null) {}
+
+        val one = bring("one.bin")
+        for (name in listOf(one.name, bring("two.bin").name, bring("three.bin").name)) settings.setCouncil(name, true)
+        settings.setCouncil("three.bin", false)
+        assertEquals(setOf("one.bin", "two.bin"), settings.current().council)
+        store.delete(one)
+        assertEquals(setOf("two.bin"), settings.current().council)
+        assertTrue(settings.current().judges)
+        settings.setJudge(false)
+        assertFalse(settings.current().judges)
+    }
+
     @Test fun whatDoesNotWorkHereComesIntoUseOnlyWhenNothingElseIsLeft() = runTest {
         val notes = EarNotes(context)
         val store = ModelStore(context, AppFiles(context), AppSettings(context), notes)

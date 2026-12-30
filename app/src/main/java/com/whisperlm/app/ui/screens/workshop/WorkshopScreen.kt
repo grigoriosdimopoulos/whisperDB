@@ -102,7 +102,7 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit) {
     val actions = remember(model) {
         WorkshopActions(back, model::cancelImport, model::dismissImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough)
     }
-    WorkshopContent(state, rememberModelActions(model::add, model::activate, model::delete, model::tryOut), actions)
+    WorkshopContent(state, rememberModelActions(model::add, model::activate, model::delete, model::tryOut, model::listenAlong, model::setJudge), actions)
 }
 
 @Composable
@@ -125,7 +125,7 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
             val dull = Ear.of(all, state.settings?.language ?: "el") == Ear.Dull && all.none { it.sharp }
             ModelSection(
                 ModelKind.Speech, all, copying, models, dull, state.notes, state.trying, occupied = copying || state.listening || state.testingGpu,
-                foreign = (state.settings?.language ?: "el") !in Recommended.SHARP_LANGUAGES,
+                foreign = (state.settings?.language ?: "el") !in Recommended.SHARP_LANGUAGES, council = state.settings?.council.orEmpty(), judges = state.settings?.judges == true,
             )
             val rehearing = state.takeIf { it.dull > 0 || it.again > 0 }
             val lastRehearing = lastOf(rehearing)

@@ -154,6 +154,8 @@ class ModelStore @Inject constructor(
         revision.value++
         // What this phone measured was measured of this file: one that comes later under its name may be another.
         if (model.kind == ModelKind.Chat) settings.setTuning(model.name, null) else notes.forget(model.name)
+        // Nor has anybody asked that one to listen along.
+        if (model.kind == ModelKind.Speech && model.name in now.council) settings.setCouncil(model.name, false)
     }
 
     /** Leftovers of a copy that was interrupted. */

@@ -19,6 +19,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -43,6 +44,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.whisperlm.app.core.settings.EarNote
@@ -64,6 +68,7 @@ import com.whisperlm.app.ui.components.InkButton
 import com.whisperlm.app.ui.components.InkChip
 import com.whisperlm.app.ui.components.LocalMessages
 import com.whisperlm.app.ui.components.Messages
+import com.whisperlm.app.ui.components.SettingSwitch
 import com.whisperlm.app.ui.components.halo
 import com.whisperlm.app.ui.components.membrane
 import com.whisperlm.app.ui.components.rememberPulse
@@ -79,17 +84,23 @@ class ModelActions(
     val delete: (ModelFile) -> Unit = {},
     /** Lets a hearing model listen to a recording whose words are known; null where that is not offered. */
     val tryOut: ((ModelFile) -> Unit)? = null,
+    /** Lets a hearing model listen along with the one in use, or not any more, and gives the brain a say in it. */
+    val listenAlong: ((ModelFile, Boolean) -> Unit)? = null,
+    val judge: ((Boolean) -> Unit)? = null,
 )
 
 /** The file picker and the way to the browser, for every place where models are chosen. */
 @Composable
-fun rememberModelActions(add: (List<Uri>) -> Unit, activate: (ModelFile) -> Unit, delete: (ModelFile) -> Unit, tryOut: ((ModelFile) -> Unit)? = null): ModelActions {
+fun rememberModelActions(
+    add: (List<Uri>) -> Unit, activate: (ModelFile) -> Unit, delete: (ModelFile) -> Unit, tryOut: ((ModelFile) -> Unit)? = null,
+    listenAlong: ((ModelFile, Boolean) -> Unit)? = null, judge: ((Boolean) -> Unit)? = null,
+): ModelActions {
     val context = LocalContext.current
     val messages = LocalMessages.current
     val files = rememberLauncherForActivityResult(remember { PickFromDownloads() }) { if (it.isNotEmpty()) add(it) }
     return remember(context, messages) {
         // Model files have no type of their own that every phone knows.
-        ModelActions({ files.launch(arrayOf("*/*")) }, { openInBrowser(context, it, messages) }, activate, delete, tryOut)
+        ModelActions({ files.launch(arrayOf("*/*")) }, { openInBrowser(context, it, messages) }, activate, delete, tryOut, listenAlong, judge)
     }
 }
 
@@ -120,11 +131,12 @@ private fun openInBrowser(context: Context, model: Recommended, messages: Messag
  * @param occupied something else keeps the phone so busy that a trial has to wait
  * @param foreign the language that is spoken here is one that only Whisper knows: Whisper is offered first,
  *   and nothing is said about mistakes, which were counted in Greek
+ * @param council the files of the hearing models that listen along with the one in use, and [judges] whether the brain has a say
  */
 @Composable
 fun ModelSection(
     kind: ModelKind, models: List<ModelFile>, busy: Boolean, actions: ModelActions, dull: Boolean = false, notes: Map<String, EarNote> = emptyMap(), trying: Trying? = null,
-    occupied: Boolean = false, foreign: Boolean = false,
+    occupied: Boolean = false, foreign: Boolean = false, council: Set<String> = emptySet(), judges: Boolean = false,
 ) {
     val own = models.filter { it.kind == kind }
     val color = if (kind == ModelKind.Speech) Ink.Teal else Ink.Gold
@@ -157,7 +169,11 @@ fun ModelSection(
         Column(Modifier.padding(vertical = 8.dp).animateContentSize(spring(0.9f, 400f))) {
             for (model in own) {
                 ModelRow(model, known[model]?.title, errors(known[model]), color, { actions.activate(model) }, { forget = model }) {
-                    if (kind == ModelKind.Speech) Experience(model, notes[model.name] ?: EarNote(), trying, tryOut?.let { { it(model) } }, waits, color)
+                    if (kind == ModelKind.Speech) {
+                        val joined = model.name in council
+                        val join = actions.listenAlong?.takeIf { !model.active && own.any { it.active } }
+                        Experience(model, notes[model.name] ?: EarNote(), trying, tryOut?.let { { it(model) } }, waits, color, joined, join?.let { { it(model, !joined) } })
+                    }
                 }
             }
             if (kind == ModelKind.Speech && own.isNotEmpty() && (tryOut != null || own.any { notes[it.name]?.trial != null })) {
@@ -167,6 +183,7 @@ fun ModelSection(
                     Modifier.padding(start = 58.dp, end = 16.dp, top = 2.dp, bottom = 4.dp), style = MaterialTheme.typography.labelSmall, color = Ink.Faint,
                 )
             }
+            if (kind == ModelKind.Speech && own.isNotEmpty()) Together(own, models.any { it.kind == ModelKind.Chat && it.active }, judges, actions)
             if (own.isEmpty()) {
                 Text(
                     if (kind == ModelKind.Speech) "Δεν έχω ακόμα ακοή. Χρειάζομαι ένα μοντέλο ακοής για να γράφω όσα ακούω." else "Δεν έχω ακόμα νου. Χρειάζομαι ένα μοντέλο συνομιλίας (αρχείο .gguf) για να απαντώ.",
@@ -213,6 +230,23 @@ fun ModelSection(
     }
     forget?.let { model ->
         ForgetSheet("Να διαγραφεί το «${known[model]?.title ?: model.name}»;", "Θα ελευθερωθούν ${ModelStore.gigabytes(model.sizeBytes)}. Μπορείς να το ξαναφέρεις από το αρχείο του.", { forget = null }) { actions.delete(model) }
+    }
+}
+
+/** What it means that several models listen together, and whether the brain has a say. */
+@Composable
+private fun Together(own: List<ModelFile>, brain: Boolean, judges: Boolean, actions: ModelActions) {
+    val several = actions.listenAlong != null && own.size > 1
+    val judge = actions.judge?.takeIf { brain && own.any { it.sharp } }
+    if (several) {
+        Text(
+            "Όσα ακούν μαζί βγάζουν ένα κείμενο. Το γράφει το καλύτερό τους, και όπου διστάζει κρατάω τη δική του εκδοχή που ταιριάζει με όσα άκουσαν τα άλλα. " +
+                "Μην περιμένεις πολλά: στις μετρήσεις μου έκαναν σχεδόν όσα λάθη κάνει το καλύτερο μόνο του, και ο χρόνος του καθενός προστίθεται.",
+            Modifier.padding(start = 58.dp, end = 16.dp, top = 2.dp, bottom = 4.dp), style = MaterialTheme.typography.labelSmall, color = Ink.Faint,
+        )
+    }
+    if (judge != null) {
+        SettingSwitch(Glyphs.Mind, "Κρίνει και ο νους", "Διαβάζει τις εκδοχές όπου η ακοή διστάζει και λέει ποια βγάζει νόημα. Δεν γράφει δικές του λέξεις.", judges, judge)
     }
 }
 
@@ -277,9 +311,11 @@ private fun mistakes(inAHundred: Int) = "${Format.count(inAHundred, "λάθος"
  *
  * @param onTry null where a trial cannot be asked for
  * @param waits there is other work now, and a touch only says so
+ * @param joined it listens along with the one in use
+ * @param onJoin null where that cannot be chosen
  */
 @Composable
-private fun Experience(model: ModelFile, note: EarNote, trying: Trying?, onTry: (() -> Unit)?, waits: Boolean, color: Color) {
+private fun Experience(model: ModelFile, note: EarNote, trying: Trying?, onTry: (() -> Unit)?, waits: Boolean, color: Color, joined: Boolean, onJoin: (() -> Unit)?) {
     note.pace?.let { Text(paceInWords(it), style = MaterialTheme.typography.bodySmall, color = Ink.Faint) }
     val running = trying?.takeIf { it.model == model.name }
     if (running != null) {
@@ -288,8 +324,12 @@ private fun Experience(model: ModelFile, note: EarNote, trying: Trying?, onTry: 
         return
     }
     note.trial?.let { Text(trialInWords(it, model.sharp), style = MaterialTheme.typography.bodySmall, color = if (it.failed(model.sharp)) Ink.Coral else color) }
-    if (onTry != null) {
-        InkChip(if (note.trial == null) "Δοκιμή" else "Δοκιμή ξανά", Modifier.padding(top = 6.dp, bottom = 4.dp).alpha(if (waits) 0.45f else 1f), icon = Glyphs.Ear, accent = color, onClick = onTry)
+    if (onTry == null && onJoin == null) return
+    FlowRow(Modifier.padding(top = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (onJoin != null) {
+            InkChip(if (joined) "Ακούει μαζί" else "Να ακούει μαζί", Modifier.semantics { toggleableState = ToggleableState(joined) }, selected = joined, icon = if (joined) Glyphs.Check else Glyphs.Link, accent = color, onClick = onJoin)
+        }
+        if (onTry != null) InkChip(if (note.trial == null) "Δοκιμή" else "Δοκιμή ξανά", Modifier.alpha(if (waits) 0.45f else 1f), icon = Glyphs.Ear, accent = color, onClick = onTry)
     }
 }
 

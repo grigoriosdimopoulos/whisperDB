@@ -58,20 +58,21 @@ class WhisperEngine @Inject constructor(
      * @param language "el", "en", ... or "" to recognise it
      * @param names people who may be mentioned: they are words that exist, whatever the dictionary says
      * @param model the file of the hearing model that is to listen; null for the one in use
+     * @param doubts also hand out how else it could have read what it was not sure of
      */
-    suspend fun transcribe(audio: File, language: String, names: List<String>, listener: Listener, model: File? = null): Transcript =
+    suspend fun transcribe(audio: File, language: String, names: List<String>, listener: Listener, model: File? = null, doubts: Boolean = false): Transcript =
         cancellable { ticket ->
             ensureLoaded(model ?: store.active(ModelKind.Speech) ?: throw NoModelException("Δεν έχει οριστεί μοντέλο ακοής."))
             // Reading a large model takes half a minute, and somebody may have changed their mind.
             ensureActive()
-            val segments = ArrayList<TranscriptSegment>()
+            val readings = Readings()
             val speech = ArrayList<LongRange>()
             var heard: Heard? = null
             // The one who is told how far it is may hold the work up, to leave the processor to somebody else. That is not time the model took.
             val clock = WorkClock()
             val detected = WhisperNative.nativeTranscribe(
                 audio.path.toByteArray(), files.bundled("models", VAD).path.toByteArray(),
-                LEXICON.map { files.bundled("lexicon", it).path }.joined(), language.toByteArray(), names.joined(), ticket,
+                LEXICON.map { files.bundled("lexicon", it).path }.joined(), language.toByteArray(), names.joined(), doubts, ticket,
                 object : WhisperNative.Listener {
                     override fun onProgress(fraction: Float) {
                         clock.pause()
@@ -84,17 +85,18 @@ class WhisperEngine @Inject constructor(
                     }
 
                     override fun onSegment(
-                        startMs: Long, endMs: Long, noSpeech: Float, confidence: Float, words: ByteArray, times: LongArray, sure: FloatArray,
+                        startMs: Long, endMs: Long, noSpeech: Float, confidence: Float, words: ByteArray, times: LongArray, sure: FloatArray, strange: BooleanArray,
+                        piece: Int, reading: Int, score: Float,
                     ) {
                         val parts = split(words)
                         val segment = TranscriptSegment(
                             startMs, endMs,
-                            parts.mapIndexed { i, text -> Word(times[2 * i], times[2 * i + 1], text, sure[i]) },
+                            parts.mapIndexed { i, text -> Word(times[2 * i], times[2 * i + 1], text, sure[i], strange[i]) },
                             noSpeech, confidence,
                         )
                         if (Hallucinations.isLikely(segment)) return
-                        segments += segment
-                        listener.onSegment(segment)
+                        readings.add(segment, piece, reading, score)
+                        if (reading == 0) listener.onSegment(segment)
                     }
 
                     override fun onAgain() = listener.onAgain()
@@ -112,7 +114,8 @@ class WhisperEngine @Inject constructor(
             if (detected == BROKEN) throw DeadModelException("Το μοντέλο ακοής χάλασε πάνω στη δουλειά: βγάζει αριθμούς που δεν είναι αριθμοί.", unreadable = false)
             clock.pause()
             // Only the words that were kept count: what the model makes up over a noise is thrown away above.
-            Transcript(detected, segments, speech, loaded?.name.orEmpty(), heard?.copy(words = segments.sumOf { it.words.size }, wordsMs = clock.ms))
+            val segments = readings.segments
+            Transcript(detected, segments, speech, loaded?.name.orEmpty(), heard?.copy(words = segments.sumOf { it.words.size }, wordsMs = clock.ms), readings.doubts())
         }
 
     suspend fun unload() = withContext(dispatcher) {

@@ -459,6 +459,7 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
             sink.on_progress(kLook * fraction);
         }
     }, stretches, room, result.heard);
+    ensure_lexicon_locked(config);
     if (looked) {
         SttSink counting = sink;
         counting.on_progress = [&](float fraction) {
@@ -467,10 +468,23 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
             }
         };
         counting.on_segment = [&](const Segment & segment) {
-            ++result.segments;
-            result.heard.words += (int) segment.words.size();
+            if (segment.reading == 0) {
+                ++result.segments;
+                result.heard.words += (int) segment.words.size();
+            }
+            if (cohere_ || lexicon_->empty()) {
+                if (sink.on_segment) {
+                    sink.on_segment(segment);
+                }
+                return;
+            }
+            // Whisper does not ask the dictionary while it writes, so its words are looked up here.
+            Segment checked = segment;
+            for (Word & w : checked.words) {
+                w.strange = lexicon_->strange(w.text);
+            }
             if (sink.on_segment) {
-                sink.on_segment(segment);
+                sink.on_segment(checked);
             }
         };
         if (cohere_) {
@@ -740,7 +754,6 @@ void cut_pieces(const std::vector<float> & pcm, const Span & part, int64_t longe
 
 void SttEngine::transcribe_cohere_locked(const SttConfig & config, const SttSink & sink, WavReader & wav,
                                          const std::vector<Stretch> & stretches, const Room & room, SttResult & result) {
-    ensure_lexicon_locked(config);
     ReadOptions options;
     options.language = cohere_->speaks(config.language) ? config.language : "";
     options.beams = config.beams;
@@ -753,6 +766,44 @@ void SttEngine::transcribe_cohere_locked(const SttConfig & config, const SttSink
     std::vector<float> pcm;
     int64_t greek = 0;
     int64_t letters = 0;
+
+    int piece = 0;
+
+    // Hands out one reading of a piece that begins at `offset`, sentence by sentence.
+    const auto write = [&](const std::vector<HeardWord> & words, int64_t offset, int reading, float score) {
+        Segment segment;
+        const auto emit = [&] {
+            if (!segment.words.empty()) {
+                float sum = 0;
+                for (const Word & w : segment.words) {
+                    sum += w.confidence;
+                }
+                segment.t0_ms = segment.words.front().t0_ms;
+                segment.t1_ms = segment.words.back().t1_ms;
+                segment.confidence = sum / (float) segment.words.size();
+                segment.piece = piece;
+                segment.reading = reading;
+                segment.score = score;
+                if (sink.on_segment) {
+                    sink.on_segment(segment);
+                }
+            }
+            segment = Segment();
+        };
+        for (const HeardWord & w : words) {
+            if (!segment.words.empty() && offset + w.t0_ms - segment.words.back().t1_ms > 1500) {
+                emit();
+            }
+            segment.words.push_back({offset + w.t0_ms, offset + w.t1_ms, " " + w.text, w.confidence, w.strange});
+            if (ends_sentence(w.text)) {
+                emit();
+            }
+        }
+        emit();
+    };
+    // The search compares readings by what a token of them costs on average, or the shortest would win.
+    // Here it is what the whole piece costs, had they all been as long as the best one.
+    const auto value = [](const Reading & r, const Reading & best) { return r.score * (float) (best.tokens.size() + 1); };
 
     // Writes the recording down. This model stays silent where nobody speaks, so it may
     // be given more than the detector asks for: everything that could hide a voice from
@@ -802,38 +853,21 @@ void SttEngine::transcribe_cohere_locked(const SttConfig & config, const SttSink
                 heard.listened_ms += to_ms(end - begin);
                 ++heard.pieces;
                 heard.wordless += words.empty();
-                Segment segment;
-                const auto emit = [&] {
-                    if (!segment.words.empty()) {
-                        float sum = 0;
-                        for (const Word & w : segment.words) {
-                            sum += w.confidence;
-                        }
-                        segment.t0_ms = segment.words.front().t0_ms;
-                        segment.t1_ms = segment.words.back().t1_ms;
-                        segment.confidence = sum / (float) segment.words.size();
-                        if (sink.on_segment) {
-                            sink.on_segment(segment);
-                        }
-                    }
-                    segment = Segment();
-                };
+                write(words, to_ms(s.begin + begin), 0, readings.empty() ? 0 : value(readings.front(), readings.front()));
                 for (const HeardWord & w : words) {
-                    const int64_t offset = to_ms(s.begin + begin);
-                    if (!segment.words.empty() && offset + w.t0_ms - segment.words.back().t1_ms > 1500) {
-                        emit();
-                    }
-                    segment.words.push_back({offset + w.t0_ms, offset + w.t1_ms, " " + w.text, w.confidence});
                     for (size_t i = 0; i < w.text.size();) {
                         const Script script = letter_of(utf8_next(w.text, i)).script;
                         greek += script == Script::Greek;
                         letters += script == Script::Greek || script == Script::Other;
                     }
-                    if (ends_sentence(w.text)) {
-                        emit();
+                }
+                for (size_t r = 1; config.doubts && !words.empty() && r < readings.size(); ++r) {
+                    std::vector<HeardWord> other;
+                    if (cohere_->words(readings[r], options, other)) {
+                        write(other, to_ms(s.begin + begin), (int) r, value(readings[r], readings.front()));
                     }
                 }
-                emit();
+                ++piece;
                 if (sink.on_progress) {
                     sink.on_progress((float) ((double) (s.begin + end) / total));
                 }

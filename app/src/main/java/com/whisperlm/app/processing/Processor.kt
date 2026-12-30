@@ -81,13 +81,20 @@ data class Progress(
     /** The hearing model is being tried with words that the app knows: because it has written nothing, or, when it is [untried], before it is given the recording at all. */
     val trying: Boolean = false,
     val untried: Boolean = false,
+    /** What the hearing model is called that listens along now, because the one that wrote the text was not sure of all of it. */
+    val along: String? = null,
+    /** The brain is saying what makes sense where they were not sure. */
+    val judging: Boolean = false,
+    /** The part of the work with the words that this [fraction] is of, from 0 to 1: more than one model may go through the recording. */
+    val from: Float = 0f,
+    val until: Float = 1f,
 ) {
     /** Progress over all stages: writing down takes much longer than telling voices apart. */
     val overall: Float
         get() = when (stage) {
             Stage.Queued, Stage.NeedsModel -> 0f
             Stage.Voices -> 0.2f * fraction
-            Stage.Words -> 0.2f + 0.78f * fraction
+            Stage.Words -> 0.2f + 0.78f * (from + (until - from) * fraction)
             Stage.Storing -> 1f
         }
 }
@@ -269,13 +276,14 @@ class Processor @Inject constructor(
             var soFar = Progress(Stage.Words, voices = diarization.voices.size)
             val language = settings.current().language
             val names = people.names()
+            fun moved(fraction: Float) {
+                soFar = soFar.copy(fraction = fraction)
+                report(id, soFar)
+                // Somebody is waiting for an answer, and nobody for this: leave them the processor.
+                while (llm.answering.value && job.isActive) Thread.sleep(40)
+            }
             val listener = object : WhisperEngine.Listener {
-                override fun onProgress(fraction: Float) {
-                    soFar = soFar.copy(fraction = fraction)
-                    report(id, soFar)
-                    // Somebody is waiting for an answer, and nobody for this: leave them the processor.
-                    while (llm.answering.value && job.isActive) Thread.sleep(40)
-                }
+                override fun onProgress(fraction: Float) = moved(fraction)
 
                 override fun onSegment(segment: TranscriptSegment) {
                     soFar = soFar.copy(lines = soFar.lines + Aligner.align(listOf(segment), diarization.turns))
@@ -288,23 +296,33 @@ class Processor @Inject constructor(
                 }
             }
             val (ears, alone) = whoListens(dialogue)
+            // Whoever listens along, and the brain, are asked when there is a text, and only where it is in doubt. If the
+            // app has come to a bad end over this conversation before, one model has to do: they may have been too much.
+            val together = deaths == 0
+            val judge = together && settings.current().judges && models.active(ModelKind.Chat) != null
+            val listeners = 1 + if (together) along(ears.first()).size else 0
+            // The brain only reads, and only the pieces that are in doubt.
+            val share = (if (judge) 0.9f else 1f) / listeners
             // What comes of it is said of the files that are there now. One that goes in the meantime, or gives its name to another file, is not judged by it.
             val stamps = ears.associate { it.name to it.file.lastModified() }
             asked = stamps
+            // One that has given nothing has nothing to say about what the next one wrote.
+            val listened = HashSet<String>()
             fun gone(ear: ModelFile) = ear.file.lastModified() != stamps[ear.name]
             // From here on it is being written down, also while a model is passed over that nobody tries: [spare] leaves it to those that were asked.
             report(id, soFar)
-            val transcript = Relay(
+            val written = Relay(
                 listen = { ear, after, instead ->
                     if (!ear.file.exists()) throw NoModelException(GONE)
                     soFar = Progress(
                         Stage.Words, voices = diarization.voices.size, after = after?.let { Recommended.title(it) }, ear = Recommended.title(ear),
-                        instead = instead?.let { Recommended.title(it) },
+                        instead = instead?.let { Recommended.title(it) }, until = share,
                     )
                     report(id, soFar)
+                    listened += ear.name
                     guard.begin(CrashGuard.Work.Hearing, ear.name)
                     val transcript = try {
-                        whisper.transcribe(audio, language, names, listener, ear.file)
+                        whisper.transcribe(audio, language, names, listener, ear.file, doubts = judge || listeners > 1)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -344,6 +362,38 @@ class Processor @Inject constructor(
                 },
                 retire = { ear, trial -> if (!gone(ear)) tryout.retire(ear, trial) },
             ).run(ears, alone)
+            val company = if (listeners > 1 && written.unsure) ears.firstOrNull { it.name == written.ear }?.let { along(it) }.orEmpty().filter { it.name !in listened } else emptyList()
+            val others = ArrayList<Transcript>()
+            val witnesses = company.mapIndexedNotNull { i, ear ->
+                soFar = Progress(Stage.Words, 0f, soFar.lines, soFar.voices, ear = soFar.ear, along = Recommended.title(ear), from = (i + 1) * share, until = (i + 2) * share)
+                report(id, soFar)
+                guard.begin(CrashGuard.Work.Hearing, ear.name)
+                try {
+                    val heard = whisper.transcribe(audio, language, names, object : WhisperEngine.Listener {
+                        override fun onProgress(fraction: Float) = moved(fraction)
+                        override fun onSegment(segment: TranscriptSegment) = Unit
+                    }, ear.file)
+                    others += heard
+                    Witness(heard.segments.flatMap { it.words }, if (ear.sharp) Council.SHARP_SAY else Council.WHISPER_SAY)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The text is there already. It does without this one.
+                    null
+                } finally {
+                    guard.end(CrashGuard.Work.Hearing)
+                }
+            }
+            val outcome = if (judge && written.doubts.isNotEmpty()) {
+                // The brain and a hearing model together may be too much for the memory.
+                whisper.unload()
+                soFar = Progress(Stage.Words, 0f, soFar.lines, soFar.voices, ear = soFar.ear, judging = true, from = 0.9f)
+                report(id, soFar)
+                llm.borrow { Council(llm::weigh).settle(written, witnesses, ::moved) }
+            } else {
+                Council().settle(written, witnesses)
+            }
+            val transcript = outcome.transcript.copy(heard = written.heard?.copy(along = witnesses.size, judged = outcome.judged, settled = outcome.changes))
             val lines = Aligner.align(transcript.segments, diarization.turns)
             report(id, Progress(Stage.Storing, 1f, lines, diarization.voices.size))
             withContext(NonCancellable) {
@@ -356,7 +406,7 @@ class Processor @Inject constructor(
                     notifications.understood(id, dialogue.title, words = false, kept = true)
                 }
                 // How fast the model was here is worth knowing whatever became of the text. A note that cannot be written costs nothing else.
-                runCatching { notes.heard(transcript.ear, transcript.heard) }
+                for (one in others + transcript) runCatching { notes.heard(one.ear, one.heard) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -378,6 +428,8 @@ class Processor @Inject constructor(
     /**
      * The hearing models that may listen to a conversation, in the order in which they are asked: the one in use, and
      * the others on the phone, for when it gives nothing. Where there is a text already, only those that would better it.
+     * When several were chosen to listen together, the one that hears best comes before the one in use: what the others
+     * say only helps to choose among its readings.
      * With them, whether the one in use is alone: no other one on the phone may work and knows the language that is
      * spoken. Such a one need not be among those that listen to this conversation.
      */
@@ -387,7 +439,17 @@ class Processor @Inject constructor(
         val spoken = settings.current().language
         val fit = capable(all, notes.all.first()).filter { it != first && (!it.sharp || spoken in Recommended.SHARP_LANGUAGES) }
         val others = if (dialogues.hasText(dialogue.id)) fit.filter { Recommended.betters(it, dialogue.ear, dialogue.language, spoken) } else fit
-        return listOf(first) + others.sortedWith(ModelStore.bestFirst(spoken)) to fit.isEmpty()
+        val best = (listOf(first) + along(first)).minBy { Recommended.rank(it) }
+        return (listOf(best, first) + others.sortedWith(ModelStore.bestFirst(spoken))).distinct() to fit.isEmpty()
+    }
+
+    /** The hearing models that somebody has chosen to listen along, and that may work here and know the language, without the one that writes. */
+    private suspend fun along(writer: ModelFile): List<ModelFile> {
+        val chosen = settings.current()
+        val all = hearingModels()
+        // The one in use is one of them, also when a better one writes.
+        val asked = all.filter { it.name in chosen.council || it.active && chosen.council.isNotEmpty() }
+        return capable(all, notes.all.first()).filter { it in asked && it != writer && (!it.sharp || chosen.language in Recommended.SHARP_LANGUAGES) }
     }
 
     /**

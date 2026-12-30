@@ -20,6 +20,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr int kBatch = 256;  // small enough for smooth progress and quick cancel
+constexpr int kWeighed = 32;  // when every token gets a number for each word of the vocabulary: a megabyte apiece
 
 double ms_since(Clock::time_point t) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
@@ -325,7 +326,7 @@ LlmEngine::Rendered LlmEngine::render_locked(const std::vector<ChatMessage> & me
     return out;
 }
 
-int LlmEngine::decode_locked(const llama_token * tokens, int n, bool logits_last) {
+int LlmEngine::decode_locked(const llama_token * tokens, int n, bool logits_last, bool logits_all) {
     llama_batch_ext_clear(batch_);
     for (int i = 0; i < n; ++i) {
         const int32_t idx = llama_batch_ext_add_token(batch_, 0, tokens[i]);
@@ -334,7 +335,7 @@ int LlmEngine::decode_locked(const llama_token * tokens, int n, bool logits_last
         }
         const llama_pos pos = (llama_pos) (cache_.size() + i);
         llama_batch_ext_set_pos(batch_, idx, &pos);
-        llama_batch_ext_set_output_logits(batch_, idx, logits_last && i == n - 1);
+        llama_batch_ext_set_output_logits(batch_, idx, logits_all || (logits_last && i == n - 1));
     }
     const int ret = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_);
     if (ret == 0) {
@@ -501,6 +502,93 @@ GenerateResult LlmEngine::generate(const std::vector<ChatMessage> & messages, co
     result.output_ms = ms_since(started);
     llama_sampler_free(sampler);
     return result;
+}
+
+namespace {
+
+// The logarithm of the probability of one token.
+float log_probability(const float * logits, int n, llama_token token) {
+    float top = logits[0];
+    for (int i = 1; i < n; ++i) {
+        top = std::max(top, logits[i]);
+    }
+    // Whatever is far below the best adds nothing, and most of a vocabulary is.
+    double sum = 0;
+    for (int i = 0; i < n; ++i) {
+        const float v = logits[i] - top;
+        if (v > -20.0f) {
+            sum += std::exp((double) v);
+        }
+    }
+    return logits[token] - top - (float) std::log(sum);
+}
+
+} // namespace
+
+std::vector<float> LlmEngine::weigh(const std::string & before, const std::vector<std::string> & texts) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!ctx_) {
+        return {};
+    }
+    cancel_ = false;
+    const llama_vocab * vocab = llama_model_get_vocab(model_);
+    const int width = llama_vocab_n_tokens(vocab);
+    std::vector<llama_token> start = common_tokenize(vocab, before, true, false);
+    if (start.empty()) {  // nothing before it, and the model has no sign for a beginning
+        start.push_back(llama_vocab_nl(vocab));
+    }
+    std::vector<float> out;
+    std::vector<llama_token> last;  // the text before this one, and how likely each of its tokens was
+    std::vector<float> likely;
+    for (const std::string & text : texts) {
+        const std::vector<llama_token> own = common_tokenize(vocab, text, false, false);
+        std::vector<llama_token> all = start;
+        all.insert(all.end(), own.begin(), own.end());
+        if (own.empty() || all.size() > llama_n_ctx(ctx_)) {
+            return {};
+        }
+        size_t same = 0;
+        while (same < last.size() && same < own.size() && last[same] == own[same]) {
+            ++same;
+        }
+        likely.resize(same);
+        if (same < own.size()) {
+            size_t at = start.size() + same;  // the first token that is not known yet; the one before it says how likely it is
+            int reused = 0;
+            if (sync_locked({all.begin(), all.begin() + (ptrdiff_t) at}, nullptr, reused) != 0) {
+                return {};
+            }
+            const float * logits = llama_get_logits_ith(ctx_, -1);
+            if (!logits) {
+                return {};
+            }
+            likely.push_back(log_probability(logits, width, all[at]));
+            while (at + 1 < all.size()) {
+                if (cancel_) {
+                    return {};
+                }
+                const int n = (int) std::min<size_t>(kWeighed, all.size() - 1 - at);
+                if (decode_locked(all.data() + at, n, true, true) != 0) {
+                    return {};
+                }
+                for (int i = 0; i < n; ++i) {
+                    logits = llama_get_logits_ith(ctx_, i);
+                    if (!logits) {
+                        return {};
+                    }
+                    likely.push_back(log_probability(logits, width, all[at + (size_t) i + 1]));
+                }
+                at += (size_t) n;
+            }
+        }
+        last = own;
+        float sum = 0;
+        for (float v : likely) {
+            sum += v;
+        }
+        out.push_back(sum);
+    }
+    return out;
 }
 
 BenchResult LlmEngine::bench(int prompt_tokens, int output_tokens) {

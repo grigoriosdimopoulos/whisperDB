@@ -1497,12 +1497,9 @@ bool CohereModel::Impl::words(const Reading & reading, const ReadOptions & optio
         std::string text = join(pieces[w].data(), pieces[w].size());
         text.erase(0, std::min(text.find_first_not_of(' '), text.size()));
         out[w].text = text;
-        if (options.lexicon) {
-            Spelling spelling;
-            const float cost = options.lexicon->write(spelling, Lexicon::letters(text), {1, 1});
-            if (cost + options.lexicon->finish(spelling, {1, 1}) > 0) {
-                out[w].confidence *= kStrange;
-            }
+        if (options.lexicon && options.lexicon->strange(text)) {
+            out[w].confidence *= kStrange;
+            out[w].strange = true;
         }
     }
 

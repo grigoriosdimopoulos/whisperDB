@@ -66,6 +66,8 @@ public:
     bool empty() const { return graphs_.empty() && names_.edges() == 0; }
 
     bool knows(const std::string & word) const;
+    // A piece of text, with its spaces and commas, that has a word in it which no dictionary has.
+    bool strange(const std::string & text) const;
 
     // Text cut into letters once, because the pieces of a model never change.
     using Letters = std::vector<Letter>;

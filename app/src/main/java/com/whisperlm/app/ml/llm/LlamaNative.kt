@@ -29,5 +29,8 @@ internal object LlamaNative {
         minP: Float, repeatPenalty: Float, seed: Int, listener: GenerateListener,
     ): LongArray?
 
+    /** How likely each of the texts is after what stands before it, as the logarithm of its probability. Empty when it was stopped or went wrong. */
+    @JvmStatic external fun nativeWeigh(before: ByteArray, texts: Array<ByteArray>): FloatArray
+
     @JvmStatic external fun nativeBench(promptTokens: Int, outputTokens: Int): FloatArray
 }

@@ -62,6 +62,9 @@ enum class DialogueState {
  *   model took to write the words down, without the time it took to read the model; 0 when nobody measured
  * @param inVain another hearing model listened to it as well and gave nothing: how well that one hears,
  *   as a rank of Recommended; 0 when there was none
+ * @param along how many other hearing models listened along, to settle what the one that wrote was not sure of
+ * @param judged the brain had a say in that
+ * @param settled how many places of the text are different because of them
  */
 data class Heard(
     val totalMs: Long,
@@ -79,6 +82,9 @@ data class Heard(
     val voicesMs: Long = 0,
     val wordsMs: Long = 0,
     val inVain: Int = 0,
+    val along: Int = 0,
+    val judged: Boolean = false,
+    val settled: Int = 0,
 ) {
     /** A file of zeros, a microphone that was shut off. */
     val mute: Boolean get() = totalMs > 0 && silentMs * 50 >= totalMs * 49
@@ -98,7 +104,7 @@ data class Heard(
 
     fun encoded(): String = listOf(
         VERSION, totalMs, listenedMs, voiceMs, silentMs, pieces, wordless, words, quietDb, voiceDb, if (clear) 1 else 0, if (twice) 1 else 0, if (noisy) 1 else 0,
-        voicesMs, wordsMs, inVain,
+        voicesMs, wordsMs, inVain, along, if (judged) 1 else 0, settled,
     ).joinToString(" ")
 
     companion object {
@@ -120,7 +126,8 @@ data class Heard(
             if (numbers.firstOrNull() != VERSION) return null
             return of(numbers.drop(1).toLongArray())?.copy(
                 voicesMs = numbers.getOrElse(NUMBERS + 1) { 0 }.coerceAtLeast(0), wordsMs = numbers.getOrElse(NUMBERS + 2) { 0 }.coerceAtLeast(0),
-                inVain = numbers.getOrElse(NUMBERS + 3) { 0 }.toInt().coerceAtLeast(0),
+                inVain = numbers.getOrElse(NUMBERS + 3) { 0 }.toInt().coerceAtLeast(0), along = numbers.getOrElse(NUMBERS + 4) { 0 }.toInt().coerceAtLeast(0),
+                judged = numbers.getOrElse(NUMBERS + 5) { 0 } == 1L, settled = numbers.getOrElse(NUMBERS + 6) { 0 }.toInt().coerceAtLeast(0),
             )
         }
 

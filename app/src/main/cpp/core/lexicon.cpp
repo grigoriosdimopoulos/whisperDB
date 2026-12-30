@@ -236,4 +236,10 @@ bool Lexicon::knows(const std::string & word) const {
     return s.letters > 0 && complete(s);
 }
 
+bool Lexicon::strange(const std::string & text) const {
+    Spelling s;
+    const float cost = write(s, letters(text), {1, 1});
+    return cost + finish(s, {1, 1}) > 0;
+}
+
 } // namespace mneme

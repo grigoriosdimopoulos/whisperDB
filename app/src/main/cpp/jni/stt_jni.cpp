@@ -76,7 +76,8 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeMultilingual(JNIEnv *, jcl
 JNIEXPORT jbyteArray JNICALL
 Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, jclass, jbyteArray audio, jbyteArray vad,
                                                                   jbyteArray lexicon, jbyteArray language,
-                                                                  jbyteArray names, jlong ticket, jobject listener) {
+                                                                  jbyteArray names, jboolean doubts, jlong ticket,
+                                                                  jobject listener) {
     SttConfig config;
     config.ticket = (int64_t) ticket;
     config.audio_path = to_string(env, audio);
@@ -84,10 +85,11 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
     config.language = to_string(env, language);
     config.lexicon_paths = to_list(to_string(env, lexicon));
     config.names = to_list(to_string(env, names));
+    config.doubts = doubts;
 
     jclass cls = env->GetObjectClass(listener);
     jmethodID on_progress = env->GetMethodID(cls, "onProgress", "(F)V");
-    jmethodID on_segment = env->GetMethodID(cls, "onSegment", "(JJFF[B[J[F)V");
+    jmethodID on_segment = env->GetMethodID(cls, "onSegment", "(JJFF[B[J[F[ZIIF)V");
     jmethodID on_speech = env->GetMethodID(cls, "onSpeech", "([J)V");
     jmethodID on_again = env->GetMethodID(cls, "onAgain", "()V");
     jmethodID on_heard = env->GetMethodID(cls, "onHeard", "([J)V");
@@ -127,6 +129,7 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
         std::string text;
         std::vector<jlong> times;
         std::vector<jfloat> sure;
+        std::vector<jboolean> strange;
         for (const Word & w : seg.words) {
             if (!text.empty()) {
                 text += '\x1f';
@@ -135,17 +138,22 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
             times.push_back(w.t0_ms);
             times.push_back(w.t1_ms);
             sure.push_back(w.confidence);
+            strange.push_back(w.strange ? JNI_TRUE : JNI_FALSE);
         }
         jbyteArray bytes = to_bytes(env, text);
         jlongArray array = env->NewLongArray((jsize) times.size());
         env->SetLongArrayRegion(array, 0, (jsize) times.size(), times.data());
         jfloatArray certain = env->NewFloatArray((jsize) sure.size());
         env->SetFloatArrayRegion(certain, 0, (jsize) sure.size(), sure.data());
+        jbooleanArray unknown = env->NewBooleanArray((jsize) strange.size());
+        env->SetBooleanArrayRegion(unknown, 0, (jsize) strange.size(), strange.data());
         env->CallVoidMethod(listener, on_segment, (jlong) seg.t0_ms, (jlong) seg.t1_ms, (jfloat) seg.no_speech,
-                            (jfloat) seg.confidence, bytes, array, certain);
+                            (jfloat) seg.confidence, bytes, array, certain, unknown, (jint) seg.piece, (jint) seg.reading,
+                            (jfloat) seg.score);
         env->DeleteLocalRef(bytes);
         env->DeleteLocalRef(array);
         env->DeleteLocalRef(certain);
+        env->DeleteLocalRef(unknown);
         failed();
     };
 

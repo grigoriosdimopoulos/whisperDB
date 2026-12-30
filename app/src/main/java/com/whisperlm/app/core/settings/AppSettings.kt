@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
@@ -42,7 +43,14 @@ data class Settings(
     val gpu: GpuMode = GpuMode.Auto,
     /** Does not want to be told that there is a better hearing model. */
     val contentEar: Boolean = false,
-)
+    /** The files of the hearing models that listen along with the one in use, to settle what it is not sure of. */
+    val council: Set<String> = emptySet(),
+    /** Whether the brain has a say in that as well; null for whoever has not decided. */
+    val judge: Boolean? = null,
+) {
+    /** Whoever lets another model listen along with the one in use wants to hear the brain, too. */
+    val judges: Boolean get() = judge ?: council.any { it != whisperModel }
+}
 
 @Singleton
 class AppSettings @Inject constructor(@ApplicationContext private val context: Context) {
@@ -57,6 +65,8 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
     suspend fun setHaptics(value: Boolean) = write { it[HAPTICS] = value }
     suspend fun setGpu(value: GpuMode) = write { it[GPU] = value.name }
     suspend fun setContentEar(value: Boolean) = write { it[CONTENT_EAR] = value }
+    suspend fun setCouncil(name: String, listens: Boolean) = write { it[COUNCIL] = it[COUNCIL].orEmpty().let { all -> if (listens) all + name else all - name } }
+    suspend fun setJudge(value: Boolean) = write { it[JUDGE] = value }
     suspend fun setWhisperModel(name: String?) = write { if (name == null) it.remove(WHISPER) else it[WHISPER] = name }
     suspend fun setChatModel(name: String?) = write { if (name == null) it.remove(CHAT) else it[CHAT] = name }
 
@@ -83,6 +93,8 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         haptics = p[HAPTICS] ?: true,
         gpu = p[GPU]?.let { name -> GpuMode.entries.find { it.name == name } } ?: GpuMode.Auto,
         contentEar = p[CONTENT_EAR] ?: false,
+        council = p[COUNCIL].orEmpty(),
+        judge = p[JUDGE],
     )
 
     private suspend fun write(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
@@ -102,5 +114,7 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         val GPU = stringPreferencesKey("gpu")
         val GPU_IN_USE = stringPreferencesKey("gpu_in_use")
         val CONTENT_EAR = booleanPreferencesKey("content_ear")
+        val COUNCIL = stringSetPreferencesKey("council")
+        val JUDGE = booleanPreferencesKey("judge")
     }
 }

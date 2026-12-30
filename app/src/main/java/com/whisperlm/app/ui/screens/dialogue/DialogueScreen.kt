@@ -468,7 +468,7 @@ private fun Title(view: DialogueView, actions: DialogueActions, onName: (Int) ->
                 Text("Ο θόρυβος εδώ είναι σχεδόν όσο δυνατός όσο οι φωνές: το κείμενο έχει περισσότερα λάθη απ' ό,τι συνήθως.", style = MaterialTheme.typography.bodySmall, color = Ink.Faint)
             }
         }
-        if (view.lines.isNotEmpty()) for (fact in listOfNotNull(workOf(dialogue), standIn(dialogue))) Text(fact, style = MaterialTheme.typography.labelSmall, color = Ink.Faint)
+        if (view.lines.isNotEmpty()) for (fact in listOfNotNull(workOf(dialogue), standIn(dialogue), councilOf(dialogue))) Text(fact, style = MaterialTheme.typography.labelSmall, color = Ink.Faint)
     }
 }
 
@@ -485,6 +485,15 @@ internal fun workOf(dialogue: Dialogue): String? {
 /** Another hearing model listened first and gave nothing, although it works: then a second one wrote the text. */
 internal fun standIn(dialogue: Dialogue): String? =
     dialogue.heard?.inVain?.takeIf { it > 0 }?.let { "Πρώτα την άκουσε το ${Recommended.title(it)} και δεν έγραψε ούτε λέξη" }
+
+/** Who else had a say in the text, and in how many places something else stands because of them. */
+internal fun councilOf(dialogue: Dialogue): String? {
+    val heard = dialogue.heard?.takeIf { it.along > 0 || it.judged } ?: return null
+    val ears = if (heard.along > 0) Format.count(heard.along, "άλλο μοντέλο ακοής", "άλλα μοντέλα ακοής") else null
+    val who = listOfNotNull(ears, if (heard.judged) "ο νους" else null).joinToString(" και ")
+    val what = if (heard.settled == 0) "δεν άλλαξε τίποτα" else if (heard.settled == 1) "άλλαξε 1 σημείο" else "άλλαξαν ${heard.settled} σημεία"
+    return "Για τα αμφίβολα ρωτήθηκαν: $who · $what"
+}
 
 /** The hearing model that listened to a conversation out of which no words came, if it was given anything to listen to. */
 internal fun listenerOf(dialogue: Dialogue): String? =
@@ -537,6 +546,8 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
                                 progress?.stage == Stage.NeedsModel -> "Πρόσθεσε ένα μοντέλο ακοής στο Εργαστήριον"
                                 progress?.trying == true && progress.untried -> "Το ${progress.ear} δεν έχει δείξει ακόμα ότι δουλεύει σε αυτό το κινητό. Του δίνω πρώτα τρεις έτοιμες προτάσεις, μισό λεπτό δουλειά."
                                 progress?.trying == true -> "Το ${progress.ear} δεν έγραψε ούτε λέξη. Του δίνω τρεις έτοιμες προτάσεις, να δω αν δουλεύει σε αυτό το κινητό."
+                                progress?.along != null -> "Το κείμενο γράφτηκε. Για όσα έμειναν αμφίβολα ακούει και το ${progress.along}."
+                                progress?.judging == true -> "Το κείμενο γράφτηκε. Όπου μια φράση ακούγεται με δύο τρόπους, ο νους λέει ποιος βγάζει νόημα."
                                 progress?.after != null -> "Το ${progress.after} δεν έγραψε τίποτα. Τώρα την ακούει το ${progress.ear}."
                                 progress?.instead != null -> "Το ${progress.instead} δεν δουλεύει σε αυτό το κινητό. Την ακούει το ${progress.ear}."
                                 old -> "Το κείμενο από κάτω είναι το παλιό. Θα το αλλάξω όταν τελειώσω."

@@ -135,6 +135,9 @@ class LlmEngine @Inject constructor(
 
     /** Counts every [stop]. A measurement during which it changed was cut short and says nothing. */
     private val stops = AtomicInteger()
+
+    /** Counts how often somebody came to talk, see [borrow]. */
+    private val visitors = AtomicInteger()
     @Volatile private var gpuTest: Job? = null
     @Volatile private var quiet: Job? = null
 
@@ -146,6 +149,7 @@ class LlmEngine @Inject constructor(
      * waiting for an answer: then nothing is measured, and a running test is broken off.
      */
     suspend fun wakeUp(urgent: Boolean = false): Boolean = withContext(dispatcher) {
+        visitors.incrementAndGet()
         if (urgent) breakOffTest()
         turn.withLock { ensureLoaded(measure = !urgent, asked = urgent) }.also { if (it && !urgent) measureWhenQuiet() }
     }
@@ -242,10 +246,40 @@ class LlmEngine @Inject constructor(
         if (loaded == null) -1 else LlamaNative.nativeCountChatTokens(messages.roles(), messages.contents())
     }
 
+    /**
+     * How likely each of these texts is after what was said [before] it, as the logarithm of its probability. The brain
+     * only reads here and writes nothing. Whoever asks a question meanwhile comes in between. Null when there is no brain.
+     */
+    suspend fun weigh(before: String, texts: List<String>): FloatArray? = withContext(dispatcher) {
+        turn.withLock {
+            if (!ensureLoaded(measure = false, asked = false)) return@withLock null
+            val values = LlamaNative.nativeWeigh(before.toByteArray(), Array(texts.size) { texts[it].toByteArray() })
+            guard.end(CrashGuard.Work.Waking)
+            values.takeIf { it.size == texts.size }
+        }
+    }
+
+    /**
+     * Work in the background that needs the brain. If it was asleep it goes to sleep again afterwards, because the memory
+     * is for whoever listens next, unless somebody has come to talk to it meanwhile.
+     */
+    suspend fun <T> borrow(work: suspend () -> T): T {
+        val asleep = loaded == null
+        val before = visitors.get()
+        try {
+            return work()
+        } finally {
+            withContext(NonCancellable) {
+                if (asleep && visitors.get() == before) sleep() else withContext(dispatcher) { turn.withLock { readBeginning() } }
+            }
+        }
+    }
+
     fun generate(messages: List<LlmMessage>, maxTokens: Int, temperature: Float = 0.3f): Flow<LlmEvent> = callbackFlow {
         // A flag of its own for every answer: stopping one must not touch the next.
         val stopped = AtomicBoolean()
         currentStop = stopped
+        visitors.incrementAndGet()
         val job = scope.launch {
             breakOffTest()
             turn.withLock {
