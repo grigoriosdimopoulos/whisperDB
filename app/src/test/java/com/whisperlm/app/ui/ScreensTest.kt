@@ -200,7 +200,7 @@ class ScreensTest {
     ) {
         val heard = Heard(1_504_000, 1_480_000, 1_390_000, 0, 44, 2, 2_610, -52, -31, clear = true, twice = false, voicesMs = 41_000, wordsMs = 193_000, along = 1, judged = true, settled = 4)
         DialogueContent(
-            DialogueView(Sample.dialogues[0].copy(ear = "cohere-transcribe-2.0-nano-Q4_K_M.gguf", heard = heard), Sample.lines, known = Sample.people, hearsWith = "Cohere Transcribe 2"),
+            DialogueView(Sample.dialogues[0].copy(ear = "cohere-transcribe-2.0-nano-Q4_K_M.gguf", heard = heard), Sample.lines, known = Sample.people, hearsWith = listOf("Cohere Transcribe 2")),
             mutableStateOf(PlaybackState(File("a"), false, 0, 1_504_000)), -1, DialogueActions(),
         )
     }

@@ -110,6 +110,15 @@ internal class Relay(
 }
 
 /**
+ * Those that listen together: the hearing model in use and the ones that somebody has chosen to listen along with it,
+ * the [council], as long as they may work here and know the language that is [spoken]. Nobody when none was chosen.
+ */
+internal fun together(ears: List<ModelFile>, notes: Map<String, EarNote>, council: Set<String>, spoken: String): List<ModelFile> {
+    if (ears.none { it.name in council && !it.active }) return emptyList()
+    return capable(ears, notes).filter { (it.active || it.name in council) && (!it.sharp || spoken in Recommended.SHARP_LANGUAGES) }
+}
+
+/**
  * Those among some hearing models that may work on this phone, as far as it has found out: none whose trial has
  * failed, and none that is at least as large as one that was too much for the memory. A trial of its own that it
  * has passed says more about a model than the size of its file.

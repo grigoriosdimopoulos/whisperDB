@@ -17,7 +17,9 @@ import com.whisperlm.app.ml.whisper.Word
 import com.whisperlm.app.processing.Relay
 import com.whisperlm.app.processing.Tryout
 import com.whisperlm.app.processing.capable
+import com.whisperlm.app.ui.screens.dialogue.againWith
 import com.whisperlm.app.ui.screens.dialogue.listensNext
+import com.whisperlm.app.ui.screens.dialogue.willListen
 import com.whisperlm.app.ui.screens.workshop.fetchAgain
 import com.whisperlm.app.ui.screens.workshop.trialInWords
 import java.io.File
@@ -87,13 +89,30 @@ class EarsTest {
 
     @Test fun nobodyIsPromisedAModelThatMayNotListen() {
         val here = listOf(large, nano)
-        assertEquals("Cohere Transcribe 2", listensNext(here, emptyMap()))
-        assertEquals("Cohere Transcribe 2", listensNext(here, mapOf(large.name to EarNote(trial = Trial(38, 40)), nano.name to EarNote(trial = Trial(end = End.Fatal)))))
+        assertEquals(listOf("Cohere Transcribe 2"), listensNext(here, emptyMap()))
+        assertEquals(listOf("Cohere Transcribe 2"), listensNext(here, mapOf(large.name to EarNote(trial = Trial(38, 40)), nano.name to EarNote(trial = Trial(end = End.Fatal)))))
         // It is tried first, or passed over while there is another one: who listens then is not known beforehand.
         for (failed in listOf(Trial(0, 7), Trial(end = End.Broken), Trial(end = End.Fatal), Trial(end = End.Slow))) {
-            assertNull("$failed", listensNext(here, mapOf(large.name to EarNote(trial = failed))))
+            assertEquals("$failed", emptyList<String>(), listensNext(here, mapOf(large.name to EarNote(trial = failed)), setOf(nano.name)))
         }
-        assertNull("None is in use", listensNext(listOf(nano), emptyMap()))
+        assertEquals("None is in use", emptyList<String>(), listensNext(listOf(nano), emptyMap()))
+    }
+
+    @Test fun whoeverListensAlongIsNamedBeforehand() {
+        val small = listOf(ear(large.name, large.sizeBytes), whisper, ear(nano.name, nano.sizeBytes, active = true))
+        assertEquals(listOf("Cohere Transcribe 2 Nano"), listensNext(small, emptyMap()))
+        val all = setOf(large.name, whisper.name)
+        val names = listensNext(small, emptyMap(), all)
+        assertEquals("The best one first, whichever is in use", listOf("Cohere Transcribe 2", "Cohere Transcribe 2 Nano"), names.take(2))
+        assertEquals(3, names.size)
+        assertEquals("One that does not work here stays out", 2, listensNext(small, mapOf(large.name to EarNote(trial = Trial(end = End.Broken))), all).size)
+        assertEquals("So do those that do not know the language, but for the one in use", listOf(names[1], names[2]), listensNext(small, emptyMap(), all, "sq"))
+        assertEquals("The one in use alone is no council", 1, listensNext(small, emptyMap(), setOf(nano.name)).size)
+
+        assertEquals("Με το Α, που είναι τώρα σε χρήση" to "Θα την ακούσει το Α. ", againWith(listOf("Α")) to willListen(listOf("Α")))
+        assertEquals("Με το Α, το Β και το Γ, που ακούν μαζί", againWith(listOf("Α", "Β", "Γ")))
+        assertEquals("Θα την ακούσουν το Α και το Β, το ένα μετά το άλλο. ", willListen(listOf("Α", "Β")))
+        assertEquals("", willListen(emptyList()))
     }
 
     @Test fun aTrialIsReadAsItWasWritten() {

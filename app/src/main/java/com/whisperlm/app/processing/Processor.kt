@@ -443,13 +443,10 @@ class Processor @Inject constructor(
         return (listOf(best, first) + others.sortedWith(ModelStore.bestFirst(spoken))).distinct() to fit.isEmpty()
     }
 
-    /** The hearing models that somebody has chosen to listen along, and that may work here and know the language, without the one that writes. */
+    /** Whoever listens [together], without the one that writes. */
     private suspend fun along(writer: ModelFile): List<ModelFile> {
-        val chosen = settings.current()
-        val all = hearingModels()
-        // The one in use is one of them, also when a better one writes.
-        val asked = all.filter { it.name in chosen.council || it.active && chosen.council.isNotEmpty() }
-        return capable(all, notes.all.first()).filter { it in asked && it != writer && (!it.sharp || chosen.language in Recommended.SHARP_LANGUAGES) }
+        val now = settings.current()
+        return together(hearingModels(), notes.all.first(), now.council, now.language).filter { it.name != writer.name }
     }
 
     /**

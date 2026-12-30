@@ -24,6 +24,7 @@ import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.processing.Processor
 import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.VoiceSuggestions
+import com.whisperlm.app.processing.together
 import com.whisperlm.app.ui.components.Format
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
@@ -54,12 +55,16 @@ class ReadingPlace {
 }
 
 /**
- * What the hearing model is called that will listen when somebody asks for a conversation again: the one in use.
- * Nothing is promised of one that is noted as not working on this phone: it is tried first, or passed over when
- * there is another, and nobody can tell beforehand who listens then.
+ * What the hearing models are called that will listen when somebody asks for a conversation again: the one in use, and
+ * with it those that listen along, the best one first.
+ * Nothing is promised when the one in use is noted as not working on this phone: it is tried first, or passed over
+ * when there is another, and nobody can tell beforehand who listens then.
  */
-internal fun listensNext(models: List<ModelFile>, notes: Map<String, EarNote>): String? =
-    models.firstOrNull { it.kind == ModelKind.Speech && it.active }?.takeIf { notes[it.name]?.trial?.failed(it.sharp) != true }?.let { Recommended.title(it) }
+internal fun listensNext(models: List<ModelFile>, notes: Map<String, EarNote>, council: Set<String> = emptySet(), spoken: String = "el"): List<String> {
+    val ears = models.filter { it.kind == ModelKind.Speech }
+    val first = ears.firstOrNull { it.active }?.takeIf { notes[it.name]?.trial?.failed(it.sharp) != true } ?: return emptyList()
+    return (listOf(first) + together(ears, notes, council, spoken)).distinct().sortedBy { Recommended.rank(it) }.map { Recommended.title(it) }
+}
 
 @HiltViewModel(assistedFactory = DialogueModel.Factory::class)
 class DialogueModel @AssistedInject constructor(
@@ -97,9 +102,9 @@ class DialogueModel @AssistedInject constructor(
     val sharpKnows: StateFlow<Boolean> = settings.settings.map { it.language in Recommended.SHARP_LANGUAGES }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
-    /** What the hearing model is called that will listen when somebody asks for this conversation again, see [listensNext]. */
-    val hearsWith: StateFlow<String?> = combine(models.models, ears.all) { all, notes -> listensNext(all, notes) }
-        .flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    /** What the hearing models are called that will listen when somebody asks for this conversation again, see [listensNext]. */
+    val hearsWith: StateFlow<List<String>> = combine(models.models, ears.all, settings.settings) { all, notes, now -> listensNext(all, notes, now.council, now.language) }
+        .flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** «Μήπως είναι η Μαρία;» for voices without a name. */
     val guesses: StateFlow<Map<Int, Person>> = combine(

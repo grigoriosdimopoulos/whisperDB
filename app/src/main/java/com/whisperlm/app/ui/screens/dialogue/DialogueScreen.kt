@@ -138,8 +138,8 @@ data class DialogueView(
     val known: List<Person> = emptyList(),
     /** The hearing model that is given all of a recording knows the language that is spoken. */
     val sharpKnows: Boolean = true,
-    /** What the hearing model in use is called, when there is one. */
-    val hearsWith: String? = null,
+    /** What the hearing model in use is called, when there is one, and those that listen along with it. */
+    val hearsWith: List<String> = emptyList(),
 )
 
 class DialogueActions(
@@ -390,7 +390,7 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
                 if (dialogue.audioFile != null) SheetAction(Glyphs.Import, "Αποθήκευση ήχου σε αρχείο", { close(actions.export) })
                 SheetAction(Glyphs.Edit, "Τίτλος και ημερομηνία", { close { renaming = true } })
                 if (dialogue.audioFile != null && (dialogue.state == DialogueState.Ready || dialogue.state == DialogueState.Failed)) {
-                    SheetAction(Glyphs.Again, "Άκουσέ την ξανά", { close { again = true } }, view.hearsWith?.let { "Με το $it, που είναι τώρα σε χρήση" } ?: "Για παράδειγμα με καλύτερο μοντέλο ακοής")
+                    SheetAction(Glyphs.Again, "Άκουσέ την ξανά", { close { again = true } }, againWith(view.hearsWith))
                 }
                 SheetAction(Glyphs.Trash, "Λήθη", { close { forgetting = true } }, "Διαγραφή της συνομιλίας", Ink.Coral)
             }
@@ -404,7 +404,7 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
         InkSheet({ again = false }) { close ->
             SheetTitle(
                 "Να την ακούσω από την αρχή;",
-                (view.hearsWith?.let { "Θα την ακούσει το $it. " } ?: "") + "Οι διορθώσεις που έκανες στο κείμενο θα αντικατασταθούν. Τα ονόματα των φωνών μένουν.",
+                willListen(view.hearsWith) + "Οι διορθώσεις που έκανες στο κείμενο θα αντικατασταθούν. Τα ονόματα των φωνών μένουν.",
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 InkButton("Άκυρο", { close {} }, Modifier.weight(1f), style = ButtonStyle.Quiet)
@@ -485,6 +485,22 @@ internal fun workOf(dialogue: Dialogue): String? {
 /** Another hearing model listened first and gave nothing, although it works: then a second one wrote the text. */
 internal fun standIn(dialogue: Dialogue): String? =
     dialogue.heard?.inVain?.takeIf { it > 0 }?.let { "Πρώτα την άκουσε το ${Recommended.title(it)} και δεν έγραψε ούτε λέξη" }
+
+private fun named(ears: List<String>) = if (ears.size < 2) "το ${ears.first()}" else "το ${ears.dropLast(1).joinToString(", το ")} και το ${ears.last()}"
+
+/** Who listens when somebody asks for a conversation again, as the menu says it. */
+internal fun againWith(ears: List<String>): String = when (ears.size) {
+    0 -> "Για παράδειγμα με καλύτερο μοντέλο ακοής"
+    1 -> "Με ${named(ears)}, που είναι τώρα σε χρήση"
+    else -> "Με ${named(ears)}, που ακούν μαζί"
+}
+
+/** The same as a sentence before the question whether to do it, or nothing when nobody can be promised. */
+internal fun willListen(ears: List<String>): String = when (ears.size) {
+    0 -> ""
+    1 -> "Θα την ακούσει ${named(ears)}. "
+    else -> "Θα την ακούσουν ${named(ears)}, το ένα μετά το άλλο. "
+}
 
 /** Who else had a say in the text, and in how many places something else stands because of them. */
 internal fun councilOf(dialogue: Dialogue): String? {
