@@ -72,10 +72,19 @@ class CouncilTest {
         assertEquals("Καλημέρα σε όλους. Ήρθε ο πολίτης χθες το βράδυ. Αυτά είχα να πω.", outcome.transcript.text)
         assertTrue(outcome.judged)
         assertEquals(listOf(1f), moved)
-        assertEquals("A little more sense is no reason to doubt the ear", 0, Council(brain(-75f)).settle(inDoubt(-7f), emptyList()).changes)
+        assertEquals("A little more sense is no reason to doubt the ear", 0, Council(brain(-77f)).settle(inDoubt(-7f), emptyList()).changes)
         assertEquals(1, asked.size)
         assertEquals("What it could not help it need not read", 0, Council(brain(-60f)).settle(inDoubt(-8.5f), emptyList()).changes)
         assertEquals(1, asked.size)
+    }
+
+    @Test fun theBrainDoesNotPreferWhatIsShorter() = runBlocking {
+        val own = segment("Εσύ είσαι αυτός που αποφασίζει.")
+        val shorter = segment("Είσαι αυτός που αποφασίζει.")
+        suspend fun changes(first: Float, second: Float) =
+            Council { _, _ -> floatArrayOf(first, second) }.settle(transcript(listOf(own), listOf(Doubt(0, listOf(Reading(-1f, listOf(own)), Reading(-1.4f, listOf(shorter)))))), emptyList()).changes
+        assertEquals("A word less is always more likely", 0, changes(-30f, -26f))
+        assertEquals("One that makes no sense costs much more than the others", 1, changes(-38f, -26f))
     }
 
     @Test fun aBrainThatDoesNotAnswerIsNotAskedForEver() = runBlocking {

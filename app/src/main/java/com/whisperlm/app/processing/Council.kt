@@ -20,7 +20,7 @@ internal class Witness(val words: List<Word>, val say: Float)
  * That is less than letting them all write one text together, and there is a reason for it. Counted on Greek
  * recordings, from near and from far, an average of what two models expect next and a majority of two against one both
  * made more mistakes than the best model alone: the weaker ones overrule it where it is right. What can be gained this
- * way is little, too: one to three of 421 mistakes, for the time of all of them.
+ * way is little, too: four to six of 421 mistakes, for the time of all of them.
  *
  * @property weigh how likely the brain finds each of some texts after what was said before; null when there is no brain
  */
@@ -74,8 +74,11 @@ internal class Council(private val weigh: (suspend (before: String, texts: List<
         } else {
             null
         }
-        if (sense != null) judged = true
-        return close.indices.maxBy { worth[close[it]] + SENSE * (sense?.get(it) ?: 0f) }.let { close[it] }
+        if (sense == null) return readings.indices.maxBy { worth[it] }
+        judged = true
+        // Every word makes a text less likely, so the shortest one would win. What a word costs on average here is given back for each.
+        val word = sense.first() / max(1, plain(readings[close.first()].text).size)
+        return close.indices.maxBy { worth[close[it]] + SENSE * (sense[it] - word * plain(readings[close[it]].text).size) }.let { close[it] }
     }
 
     /** The last things that were said, so that the brain knows what the talk is about. */
@@ -105,8 +108,8 @@ internal class Council(private val weigh: (suspend (before: String, texts: List<
     }
 
     companion object {
-        /** What the opinion of the brain counts next to that of the ear. More of it, and it puts words that are common in the place of those that were said. */
-        private const val SENSE = 0.1f
+        /** What the opinion of the brain counts next to that of the ear. Far more of it, and it puts words that are common in the place of those that were said. */
+        private const val SENSE = 0.2f
 
         /** Readings that are so much less likely than the best one that the brain never chose any of them, in nats. The most it made up for was one. */
         private const val CLOSE = 2.0
