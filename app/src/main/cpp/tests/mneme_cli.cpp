@@ -53,7 +53,7 @@ static int chat(const std::string & model, int threads) {
     std::vector<ChatMessage> messages;
     std::string line;
     SamplingConfig sampling;
-    sampling.seed = 7;
+    sampling.seed = std::getenv("MNEME_SEED") ? (uint32_t) std::atoi(std::getenv("MNEME_SEED")) : 7;  // the same words every time
     if (const char * n = std::getenv("MNEME_MAX_TOKENS")) {
         sampling.max_tokens = std::atoi(n);
     }
