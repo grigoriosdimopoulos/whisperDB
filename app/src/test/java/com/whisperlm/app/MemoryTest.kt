@@ -1,5 +1,6 @@
 package com.whisperlm.app
 
+import com.whisperlm.app.memory.Excerpt
 import com.whisperlm.app.memory.MemoryIndex
 import com.whisperlm.app.memory.MemoryLine
 import com.whisperlm.app.memory.PromptBuilder
@@ -12,6 +13,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,5 +111,15 @@ class MemoryTest {
         val excerpts = recall.recall("Τι είπε ο γιατρός;", today = today).excerpts
         val text = prompt.answer("Τι είπε ο γιατρός;", excerpts).content
         assertTrue(text, "Μαρία: Ο γιατρός μού είπε" in text && "\nΕρώτηση: Τι είπε ο γιατρός;\n" in text && "5 Μαΐου 2026" in text)
+    }
+
+    @Test fun whoAsksWhoIsToHearAName() {
+        val prompt = PromptBuilder("Γρηγόρης", today)
+        fun said(vararg who: Pair<String, Long?>) = listOf(Excerpt(who.map { (name, person) -> MemoryLine(1, "Βράδυ", 0, 0, 1, name, person, "Εγώ δεν θα πιω.") }, 1.0))
+        val voices = said("Μαρία" to 1L, "Φωνή Β" to null, "Φωνή Γ" to null)
+        assertTrue("όπως «η Φωνή Β»." in prompt.answer("Ποιος δεν θα πιει;", voices).content)
+        assertTrue("γράψε πώς τον λένε. " in prompt.answer("Με ποιον θα πάω;", said("Μαρία" to 1L)).content)
+        assertTrue("πώς τον λένε" in prompt.answer("Πότε είναι το ραντεβού; Και με ποιον;", voices).content)
+        for (question in listOf("Τι θα πιούμε;", "Ποιος θα οδηγήσει; Και πότε φεύγουμε;", "Θα πιούμε κάτι", ";")) assertFalse(question, "πώς τον λένε" in prompt.answer(question, voices).content)
     }
 }

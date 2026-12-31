@@ -1,6 +1,7 @@
 package com.whisperlm.app.memory
 
 import com.whisperlm.app.core.text.Numbers
+import com.whisperlm.app.core.text.Phonetics
 import com.whisperlm.app.domain.ChatMessage
 import com.whisperlm.app.domain.ChatRole
 import com.whisperlm.app.ml.llm.LlmMessage
@@ -49,7 +50,15 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
         append("Αποσπάσματα από τις συνομιλίες:\n\n")
         excerpts.forEach { append(excerpt(it)).append('\n') }
         append("Ερώτηση: ").append(question.trim())
-        append("\nΑπάντησε μόνο από τα αποσπάσματα, κατευθείαν, με μία έως τρεις προτάσεις. Αν δεν λένε τίποτα για αυτό, γράψε μόνο: «").append(IGNORANCE).append(".»")
+        append("\nΑπάντησε μόνο από τα αποσπάσματα, κατευθείαν, με μία έως τρεις προτάσεις.")
+        // «Ποιος δεν θα πιει;» was answered with what somebody had said: «Εγώ δεν θα πιω». What was asked before this does not matter here.
+        val last = question.split(';', '?', '\u037E').lastOrNull { it.isNotBlank() }.orEmpty()
+        if (Phonetics.words(last).any { Phonetics.plain(it) in WHO }) {
+            append(" Όταν κάποιος λέει «εγώ», γράψε πώς τον λένε")
+            excerpts.firstNotNullOfOrNull { excerpt -> excerpt.lines.firstOrNull { it.personId == null } }?.let { append(", όπως «η ").append(it.speakerName).append('»') }
+            append('.')
+        }
+        append(" Αν δεν λένε τίποτα για αυτό, γράψε μόνο: «").append(IGNORANCE).append(".»")
     }
 
     /** A question about several conversations at once: a day, a person, or everything that was said lately. */
@@ -71,7 +80,8 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
     fun part(part: Excerpt, number: Int, of: Int, points: Int) = user {
         append("Το μέρος ").append(number).append(" από τα ").append(of).append(" μιας μεγάλης συνομιλίας:\n\n").append(excerpt(part))
         append("\nΓράψε τα πιο σημαντικά από αυτό το μέρος, το πολύ ").append(NUMBERS[points] ?: points.toString())
-        append(" σύντομες γραμμές που αρχίζουν με «- »: τι συζήτησαν, τι αποφάσισαν, ποιος θα κάνει τι, και τα ποσά, τις ώρες και τις ημερομηνίες που ειπώθηκαν.")
+        append(" σύντομες γραμμές που αρχίζουν με «- »: τι συζητήθηκε, τι αποφασίστηκε, τι πρέπει να γίνει, και τα ποσά, τις ώρες και τις ημερομηνίες που ειπώθηκαν.")
+        append(WHO_DOES_WHAT)
     }
 
     /**
@@ -169,10 +179,19 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
             return if (inAList && '\n' in text.trimEnd() && last.last() !in ".;!") text.trimEnd().substringBeforeLast('\n').trimEnd() else text
         }
 
+        private val WHO = "ποιος ποια ποιον ποιοι ποιους ποιες ποιανού τίνος who whom whose".split(' ').mapTo(HashSet(), Phonetics::plain)
+
         private val NUMBERS = mapOf(2 to "δύο", 3 to "τρεις", 4 to "τέσσερις", 5 to "πέντε")
 
+        /**
+         * Asked who does what, a small model gives everybody something to do: words of «Φωνή Γ» go to somebody whose name was only
+         * mentioned, and what one of them is told to do is done by the one who said so. An example helps more than any rule.
+         */
+        private const val WHO_DOES_WHAT = " Μη γράφεις ποιος θα κάνει κάτι, αν δεν είναι σίγουρο. Παράδειγμα: αν λένε «Φωνή Χ: Πότε θα το πάρω; Φωνή Ψ: Αύριο. " +
+            "Θα σου το φέρω εγώ, γιατί ο Πάνος λείπει.», γράφεις «- Η Φωνή Χ θα το πάρει αύριο. - Θα το φέρει η Φωνή Ψ, γιατί ο Πάνος λείπει.»"
+
         private const val HOW_TO_SUM_UP = "Ξεκίνα με μία πρόταση που λέει τι συζήτησαν. Μετά γράψε τα πιο σημαντικά, το πολύ έξι, το καθένα σε δική του γραμμή που αρχίζει με «- »: " +
-            "τι αποφάσισαν, τι θα κάνει ο καθένας, και τα ποσά, τις ώρες και τις ημερομηνίες που ειπώθηκαν. Άφησε έξω τα ασήμαντα."
+            "τι αποφασίστηκε, τι πρέπει να γίνει, και τα ποσά, τις ώρες και τις ημερομηνίες που ειπώθηκαν." + WHO_DOES_WHAT
 
         private val GREEK: Locale = Locale.forLanguageTag("el")
         private val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", GREEK)

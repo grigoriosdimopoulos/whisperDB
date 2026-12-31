@@ -104,7 +104,7 @@ class Recall(private val index: MemoryIndex, private val lines: List<MemoryLine>
         }
         if (query.leans && last != null) query = query.continued(last)
 
-        if (query.subject.isEmpty()) return if (query.people.isNotEmpty() || query.days != null || query.talks) survey(query) else Recalled(Wish.Chat)
+        if (query.subject.isEmpty()) return if (query.people.isNotEmpty() || query.days != null || query.talks) survey(query, after) else Recalled(Wish.Chat)
 
         var hits = index.search(query.terms, query.nameTerms) { p -> query.days?.contains(p.saidAt) ?: true }
         // «Τι είπαμε χθες για τη δουλειά;» when nothing was said about work yesterday: maybe it was another day.
@@ -178,14 +178,15 @@ class Recall(private val index: MemoryIndex, private val lines: List<MemoryLine>
     }
 
     /** No subject, only a time or a person, or not even that: a little of every conversation that fits, the latest ones first. */
-    private fun survey(query: Query): Recalled {
+    private fun survey(query: Query, after: String?): Recalled {
         val pool = newestFirst.mapNotNull { conversation ->
             val fitting = passages[conversation.id].orEmpty().filter { p ->
                 (query.days?.contains(p.saidAt) ?: true) && (query.people.isEmpty() || p.people.any { it in query.people })
             }
             fitting.ifEmpty { null }?.let { conversation.id to it }
         }.take(if (query.days == null) LATELY else MOST)
-        return Recalled(Wish.Overview) { maxChars, length ->
+        // «Με ποιον μίλησα χθες;» wants to know one thing, and not how the day went.
+        return Recalled(if (query.general) Wish.Overview else Wish.Answer, after = after) { maxChars, length ->
             val size = pool.associate { (id, _) -> id to length(Excerpt(byDialogue.getValue(id), 1.0)) }
             // The short ones first: what they leave over goes to the long ones.
             val some = pool.take((maxChars / LEAST).coerceAtLeast(1)).sortedBy { (id, _) -> size.getValue(id) }
@@ -260,7 +261,8 @@ class Recall(private val index: MemoryIndex, private val lines: List<MemoryLine>
         val saysNothing: Boolean get() = terms.isEmpty() && days == null && titled == null && !one && !talks
 
         fun continued(before: Query) = Query(
-            subject + before.subject, people.ifEmpty { before.people }, nameTerms.ifEmpty { before.nameTerms }, days ?: before.days, talks = before.talks,
+            subject + before.subject, people.ifEmpty { before.people }, nameTerms.ifEmpty { before.nameTerms }, days ?: before.days,
+            talks = before.talks, general = general && before.general,
         )
     }
 

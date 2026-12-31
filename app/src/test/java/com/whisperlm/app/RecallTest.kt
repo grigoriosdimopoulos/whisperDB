@@ -55,6 +55,16 @@ class RecallTest {
         assertEquals(4L, after.recall(SUMMARY, today = today).about)
     }
 
+    @Test fun whoAsksWhoOrWhenWantsNoOverview() {
+        for ((question, from) in mapOf("Ποιος δεν θα πιει απόψε;" to listOf(4L), "Με ποιον μίλησα χθες;" to listOf(3L), "Πότε μίλησα με τον Νίκο;" to listOf(1L))) {
+            assertEquals(question, Wish.Answer to from, ask(question).let { it.wish to it.from() })
+        }
+        assertEquals("after a summary as well", Wish.Answer to listOf(4L), ask("Ποιος δεν θα πιει απόψε;", SUMMARY, before = 4L).let { it.wish to it.from() })
+        for (question in listOf("Και γιατί;", "Και χθες;")) assertEquals(question, Wish.Answer to "Ποιος δεν θα πιει απόψε;", ask(question, "Ποιος δεν θα πιει απόψε;").let { it.wish to it.after })
+        assertEquals("the day as a whole", Wish.Overview, ask("Και χθες;", "Τι είπαμε σήμερα;").wish)
+        for (question in listOf("Τι είπαμε χθες;", "Ποια θέματα συζητήσαμε χθες;")) assertEquals(question, Wish.Overview to listOf(3L), ask(question).let { it.wish to it.from() })
+    }
+
     @Test fun aSummaryOfTheConversationWithThatTitle() {
         val found = ask(SUMMARY)
         assertEquals(Wish.Summary to 4L, found.wish to found.about)
