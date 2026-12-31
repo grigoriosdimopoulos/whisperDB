@@ -65,10 +65,12 @@ class WhisperEngine @Inject constructor(
      * @param names people who may be mentioned: they are words that exist, whatever the dictionary says
      * @param model the file of the hearing model that is to listen; null for the one in use
      * @param doubts also hand out how else it could have read what it was not sure of
+     * @param pieces where the sound is cut already, as pairs of begin and end in samples: each piece is heard by itself
      * @param light in which of the two ways the model is to work; null for the one that its trial speaks for
      */
     suspend fun transcribe(
-        audio: File, language: String, names: List<String>, listener: Listener, model: File? = null, doubts: Boolean = false, light: Boolean? = null,
+        audio: File, language: String, names: List<String>, listener: Listener, model: File? = null, doubts: Boolean = false,
+        pieces: LongArray = LongArray(0), light: Boolean? = null,
     ): Transcript =
         cancellable { ticket ->
             val file = model ?: store.active(ModelKind.Speech) ?: throw NoModelException("Δεν έχει οριστεί μοντέλο ακοής.")
@@ -82,7 +84,7 @@ class WhisperEngine @Inject constructor(
             val clock = WorkClock()
             val detected = WhisperNative.nativeTranscribe(
                 audio.path.toByteArray(), files.bundled("models", VAD).path.toByteArray(),
-                LEXICON.map { files.bundled("lexicon", it).path }.joined(), language.toByteArray(), names.joined(), doubts, ticket,
+                LEXICON.map { files.bundled("lexicon", it).path }.joined(), language.toByteArray(), names.joined(), pieces, doubts, ticket,
                 object : WhisperNative.Listener {
                     override fun onProgress(fraction: Float) {
                         clock.pause()

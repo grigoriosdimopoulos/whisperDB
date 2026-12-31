@@ -61,6 +61,9 @@ struct SttConfig {
     int  threads = 0;            // 0: as many as this phone has fast cores to spare
     int  beams = 4;              // readings of the sound that are followed side by side
     SpellingPrice price{8, 2};   // what an unknown word costs, in nats
+    // Where the recording has been cut already, in samples and in order: each piece is heard by itself, and nothing
+    // between them. Empty: all of it, cut wherever it is quiet.
+    std::vector<Span> pieces;
     bool doubts = false;         // hand out the other readings of every piece as well, for somebody else to choose from (Cohere only)
     int64_t ticket = 0;          // who asked: cancel(ticket) stops this work and no other. 0: nobody in particular
 };
@@ -135,7 +138,7 @@ private:
                                    const std::vector<Stretch> & stretches, SttResult & result);
     void transcribe_cohere_locked(const SttConfig & config, const SttSink & sink, WavReader & wav,
                                   const std::vector<Stretch> & stretches, const Room & room, SttResult & result);
-    bool survey_locked(WavReader & wav, bool with_detector, bool cut_between_voices,
+    bool survey_locked(WavReader & wav, const std::vector<Span> & pieces, bool with_detector, bool cut_between_voices,
                        const std::function<void(float)> & on_progress, std::vector<Stretch> & stretches, Room & room,
                        Heard & heard);
     void unload_model_locked();

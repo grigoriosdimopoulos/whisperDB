@@ -24,6 +24,8 @@ local.properties
 !app/src/main/cpp/**/*.h
 # The dictionary belongs to the source: scripts/build-lexicon.py makes it from two word lists.
 !/app/src/main/assets/lexicon/*.bin
+# And so does the network that pulls two voices apart: scripts/build-separator.py makes it.
+!/app/src/main/assets/voices/*.onnx
 
 # Android generated
 **/R.java

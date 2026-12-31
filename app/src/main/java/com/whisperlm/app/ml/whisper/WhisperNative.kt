@@ -39,8 +39,10 @@ internal object WhisperNative {
     /**
      * Returns the language, "?" when none was found, "" when it was stopped, and "!" with the reason behind it when it failed.
      * That begins with one word, too: numbers (what the model computes are none), memory, compute, sound or unloaded.
+     * [pieces] says where the recording is cut already, as pairs of begin and end, in samples; empty when it is not.
      */
     @JvmStatic external fun nativeTranscribe(
-        audio: ByteArray, vad: ByteArray, lexicon: ByteArray, language: ByteArray, names: ByteArray, doubts: Boolean, ticket: Long, listener: Listener,
+        audio: ByteArray, vad: ByteArray, lexicon: ByteArray, language: ByteArray, names: ByteArray, pieces: LongArray, doubts: Boolean, ticket: Long,
+        listener: Listener,
     ): ByteArray?
 }

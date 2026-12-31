@@ -70,13 +70,18 @@ HF=https://huggingface.co
 fetch_file "$ASSETS/silero-vad.bin" \
   "$HF/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin" \
   2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987
-# pyannote segmentation 3.0, int8 ONNX (MIT): finds who speaks when, in 10 s windows.
-fetch_file "$ASSETS/speaker-segmentation.onnx" \
-  "$HF/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0/model.int8.onnx" \
-  d582f4b4c6b48205de7e0643c57df0df5615a3c176189be3fc461e9d18827b5d
+# NVIDIA Nemotron 3 Diarization in ONNX with 4 bit weights (OpenMDW 1.1): who speaks when, also at the same time.
+# The first file is the network, the second one its weights. The name of that is written in the first one.
+NEMOTRON="$HF/onnx-community/Nemotron-3-Diarization-ONNX/resolve/353b6f8ad2cac3580e982d7fbdf0a010786b0406/onnx"
+fetch_file "$ASSETS/speaker-diarization.onnx" "$NEMOTRON/model_q4.onnx" \
+  3e5e93dfd8289770343c402079d36034faa4a2eac260f66115f85ba9a2de41b2
+fetch_file "$ASSETS/model_q4.onnx_data" "$NEMOTRON/model_q4.onnx_data" \
+  4513ed877d7cb83944bcb27c747221a7180e03f790d1c703e50af01792b7b8f4
 # WeSpeaker CAM++ LM, trained on VoxCeleb (Apache-2.0): voice print of a speaker.
 fetch_file "$ASSETS/speaker-embedding.onnx" \
   "$HF/Wespeaker/wespeaker-voxceleb-campplus-LM/resolve/c5e01c6fcffcce160861e7e79782828320192b5c/voxceleb_CAM%2B%2B_LM.onnx" \
   1068e4ac3a76bb9c769e6816ef30bf89363f6e966f1d938210cb8ed4038f8e93
+# From older versions.
+rm -f "$ASSETS/speaker-segmentation.onnx"
 
 echo "Dependencies ready."

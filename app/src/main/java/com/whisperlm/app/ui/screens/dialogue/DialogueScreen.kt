@@ -276,13 +276,15 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
         }
     }
 
-    // The line that is being spoken.
-    val current by remember(lines) {
+    // The lines that are being spoken: more than one where people talk at the same time. The page follows the last of them.
+    val spoken by remember(lines) {
         derivedStateOf {
             val ms = playback.value.positionMs
-            if (ms <= 0 && !playback.value.playing) -1 else lines.indexOfLast { it.startMs <= ms + 60 }
+            val last = if (ms <= 0 && !playback.value.playing) -1 else lines.indexOfLast { it.startMs <= ms + 60 }
+            (maxOf(0, last - 20)..last).filter { it == last || lines[it].endMs > ms }
         }
     }
+    val current = spoken.lastOrNull() ?: -1
     val density = LocalDensity.current
     // The way back and the title come before the first line, and sometimes a piece of news.
     val news = dialogue.state != DialogueState.Ready || view.error != null
@@ -349,7 +351,7 @@ fun DialogueContent(view: DialogueView, playback: State<PlaybackState>, at: Long
                 itemsIndexed(lines, key = { _, l -> l.id }, contentType = { _, _ -> "line" }) { i, item ->
                     val first = i == 0 || lines[i - 1].speaker != item.speaker
                     Spoken(
-                        item, speakers[item.speaker], first, active = i == current, playback = playback, modifier = Modifier.widthIn(max = 720.dp),
+                        item, speakers[item.speaker], first, active = i in spoken, playback = playback, modifier = Modifier.widthIn(max = 720.dp),
                         onClick = {
                             haptics.tick()
                             actions.play(item.startMs, null)
@@ -568,6 +570,7 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
                                 progress?.instead != null -> "Το ${progress.instead} δεν πέρασε τη δοκιμή σε αυτό το κινητό. Τη συνομιλία την ακούει το ${progress.ear}."
                                 old -> "Το κείμενο από κάτω είναι το παλιό. Θα το αλλάξω όταν τελειώσω."
                                 progress?.again == true -> "Με την πρώτη δεν ξεχώρισα λόγια. Τώρα ακούω κάθε δευτερόλεπτό της."
+                                voices > 1 && progress?.stage == Stage.Voices -> "Άκουσα $voices φωνές. Τις χωρίζω όπου μιλάνε μαζί. Μπορείς να φύγεις από εδώ, συνεχίζω."
                                 voices > 0 -> "Άκουσα ${Format.count(voices, "φωνή", "φωνές")}. Μπορείς να φύγεις από εδώ, συνεχίζω."
                                 else -> "Μπορείς να φύγεις από εδώ, συνεχίζω."
                             },
@@ -581,7 +584,7 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
         if (old) return
         // Words appear while they are understood; the newest is at the top, where the eyes are.
         for (line in progress?.lines.orEmpty().takeLast(12).asReversed()) {
-            androidx.compose.runtime.key(line.startMs) {
+            androidx.compose.runtime.key(line.startMs, line.speaker) {
                 Text(line.text, Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodyLarge, color = lerpColor(Ink.voice(line.speaker), Color.White, 0.55f))
             }
         }

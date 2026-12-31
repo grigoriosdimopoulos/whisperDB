@@ -28,6 +28,16 @@ jlongArray spans_to_array(JNIEnv * env, const std::vector<Span> & spans) {
     return out;
 }
 
+std::vector<Span> to_spans(JNIEnv * env, jlongArray array) {
+    std::vector<jlong> flat((size_t) env->GetArrayLength(array));
+    env->GetLongArrayRegion(array, 0, (jsize) flat.size(), flat.data());
+    std::vector<Span> out;
+    for (size_t i = 0; i + 1 < flat.size(); i += 2) {
+        out.push_back({flat[i], flat[i + 1]});
+    }
+    return out;
+}
+
 // Lists of texts travel with the unit separator between them: it is never part of speech or of a path.
 std::vector<std::string> to_list(const std::string & text) {
     std::vector<std::string> out;
@@ -78,8 +88,8 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeMultilingual(JNIEnv *, jcl
 JNIEXPORT jbyteArray JNICALL
 Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, jclass, jbyteArray audio, jbyteArray vad,
                                                                   jbyteArray lexicon, jbyteArray language,
-                                                                  jbyteArray names, jboolean doubts, jlong ticket,
-                                                                  jobject listener) {
+                                                                  jbyteArray names, jlongArray pieces, jboolean doubts,
+                                                                  jlong ticket, jobject listener) {
     SttConfig config;
     config.ticket = (int64_t) ticket;
     config.audio_path = to_string(env, audio);
@@ -87,6 +97,7 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
     config.language = to_string(env, language);
     config.lexicon_paths = to_list(to_string(env, lexicon));
     config.names = to_list(to_string(env, names));
+    config.pieces = to_spans(env, pieces);
     config.doubts = doubts;
 
     jclass cls = env->GetObjectClass(listener);

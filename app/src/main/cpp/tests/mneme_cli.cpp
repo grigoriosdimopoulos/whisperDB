@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -138,6 +139,12 @@ static int stt(const std::string & model, const std::string & vad, const std::st
     }
     if (const char * price = std::getenv("MNEME_PRICE")) {  // "4,2": an unknown word, an unknown name
         std::sscanf(price, "%f,%f", &config.price.word, &config.price.name);
+    }
+    if (const char * pieces = std::getenv("MNEME_PIECES")) {  // a file with the begin and the end of a piece in every line, in samples
+        std::ifstream in(pieces);
+        for (Span piece; in >> piece.begin >> piece.end;) {
+            config.pieces.push_back(piece);
+        }
     }
     config.doubts = std::getenv("MNEME_DOUBTS") != nullptr;  // the other readings as well, with a ~ in front
     SttSink sink;

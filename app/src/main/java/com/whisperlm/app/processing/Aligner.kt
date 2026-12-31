@@ -2,6 +2,7 @@ package com.whisperlm.app.processing
 
 import com.whisperlm.app.data.ProcessedLine
 import com.whisperlm.app.domain.WordMark
+import com.whisperlm.app.ml.speaker.Tracks
 import com.whisperlm.app.ml.speaker.Turn
 import com.whisperlm.app.ml.whisper.TranscriptSegment
 import com.whisperlm.app.ml.whisper.Word
@@ -17,28 +18,65 @@ object Aligner {
 
     fun align(segments: List<TranscriptSegment>, turns: List<Turn>): List<ProcessedLine> {
         val words = segments.flatMap { it.words }.filter { it.text.isNotBlank() }
-        if (words.isEmpty()) return emptyList()
         val speakers = turns.maxOfOrNull { it.speaker + 1 } ?: 1
-        val owner = if (speakers <= 1) IntArray(words.size) else owners(words, turns, speakers)
-        val segmentStarts = segments.mapNotNullTo(HashSet()) { s -> s.words.firstOrNull { it.text.isNotBlank() } }
+        val owner = if (speakers <= 1 || words.isEmpty()) IntArray(words.size) else owners(words, turns, speakers)
+        return lines(words, owner, firstWords(segments)) { false }
+    }
 
+    /**
+     * The same for words that were heard in the [tracks] of a recording. There it is known whose they are, and what two
+     * people said at the same time stands in two lines, of which the one that began earlier comes first.
+     */
+    fun align(segments: List<TranscriptSegment>, tracks: Tracks): List<ProcessedLine> {
+        val first = firstWords(segments)
+        class Said(val voice: Int, val word: Word, val first: Boolean)
+        val said = segments.flatMap { it.words }.filter { it.text.isNotBlank() }.map { word ->
+            val place = tracks.place(word.startMs, word.endMs)
+            Said(place.speaker, word.copy(startMs = place.startMs, endMs = place.endMs), word in first)
+        }
+        return said.groupBy { it.voice }.flatMap { (voice, own) ->
+            val words = own.map { it.word }
+            val others = said.filter { it.voice != voice }.map { it.word.startMs }.sorted().toLongArray()
+            val between = { from: Long, until: Long -> others.count(from, until) }
+            lines(words, IntArray(words.size) { voice }, own.filter { it.first }.mapTo(HashSet()) { it.word }) { (from, i) ->
+                // Somebody else has said something. After a whole sentence, or in a long break, that comes in between.
+                if (words[i - 1].endsSentence) between(words[from].startMs, words[i].startMs) > 0
+                else between(words[i - 1].endMs, words[i].startMs) >= if (words[i].startMs - words[i - 1].endMs > 700) 1 else 3
+            }
+        }.sortedBy { it.startMs }
+    }
+
+    /** How many of these moments, which are in order, lie between two others. */
+    private fun LongArray.count(from: Long, until: Long): Int {
+        val place = { at: Long -> binarySearch(at).let { if (it < 0) -it - 1 else it } }
+        return place(until) - place(from)
+    }
+
+    private fun firstWords(segments: List<TranscriptSegment>) = segments.mapNotNullTo(HashSet()) { s -> s.words.firstOrNull { it.text.isNotBlank() } }
+
+    /**
+     * @param first the words with which the hearing model has begun anew
+     * @param interrupted whether a line that began with one word had better end before another one
+     */
+    private fun lines(words: List<Word>, owner: IntArray, first: Set<Word>, interrupted: (Pair<Int, Int>) -> Boolean): List<ProcessedLine> {
+        if (words.isEmpty()) return emptyList()
         val lines = ArrayList<ProcessedLine>()
         var length = 0
-        var first = 0
+        var from = 0
         fun close(until: Int) {
-            lines += write(owner[first], words.subList(first, until + 1))
+            lines += write(owner[from], words.subList(from, until + 1))
             length = 0
         }
         for (i in words.indices) {
-            if (i > first) {
+            if (i > from) {
                 val pause = words[i].startMs - words[i - 1].endMs
-                val sentenceEnd = words[i - 1].text.trimEnd().lastOrNull() in SENTENCE_END
+                val sentenceEnd = words[i - 1].endsSentence
                 val longEnough = length > 60
-                if (owner[i] != owner[first] || pause > 2_500 || (sentenceEnd && (pause > 900 || length > 200)) ||
-                    (length > 320 && words[i] in segmentStarts) || (longEnough && sentenceEnd && words[i] in segmentStarts)
+                if (owner[i] != owner[from] || pause > 2_500 || (sentenceEnd && (pause > 900 || length > 200)) ||
+                    (length > 320 && words[i] in first) || (longEnough && sentenceEnd && words[i] in first) || interrupted(from to i)
                 ) {
                     close(i - 1)
-                    first = i
+                    from = i
                 }
             }
             length += words[i].text.length
@@ -100,7 +138,7 @@ object Aligner {
                 cost[i][s] = if (overlap.any { it > 0 }) fit else min(1f, distance[s] / 2_000f)
             }
             if (i == 0) continue
-            val afterSentence = words[i - 1].text.trimEnd().lastOrNull() in SENTENCE_END || start - words[i - 1].endMs > 400
+            val afterSentence = words[i - 1].endsSentence || start - words[i - 1].endMs > 400
             val change = if (afterSentence) 0.4f else 1.3f
             val cheapest = cost[i - 1].indices.minBy { cost[i - 1][it] }
             for (s in 0 until speakers) {
@@ -115,6 +153,8 @@ object Aligner {
         for (i in words.lastIndex downTo 1) owner[i - 1] = from[i][owner[i]]
         return owner
     }
+
+    private val Word.endsSentence get() = text.trimEnd().lastOrNull() in SENTENCE_END
 
     private val SENTENCE_END = setOf('.', '!', '?', ';', '…', '·')
 }

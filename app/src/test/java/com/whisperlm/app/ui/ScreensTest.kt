@@ -30,6 +30,7 @@ import com.whisperlm.app.core.settings.Settings
 import com.whisperlm.app.data.ProcessedLine
 import com.whisperlm.app.domain.DialogueState
 import com.whisperlm.app.domain.Heard
+import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.Trial
 import com.whisperlm.app.memory.Found
 import com.whisperlm.app.memory.Search
@@ -183,6 +184,19 @@ class ScreensTest {
         DialogueContent(
             DialogueView(Sample.dialogues[0], Sample.lines, known = Sample.people), mutableStateOf(PlaybackState(File("a"), true, 22_500, 1_504_000)), -1, DialogueActions(),
         )
+    }
+
+    /** Somebody talks over somebody else's words: the lines of both are being spoken. */
+    @Test fun dialogueTogether() = shot("dialogue-together", dim = 0.6f) {
+        val lines = Sample.lines + listOf(Line(120, 2, 22_000, 25_000, "Το ξέρω, βρε παιδί μου."), Line(121, 1, 24_300, 25_800, "Κι εγώ της το είπα!"))
+        DialogueContent(
+            DialogueView(Sample.dialogues[0], lines.sortedBy { it.startMs }, known = Sample.people), mutableStateOf(PlaybackState(File("a"), true, 23_400, 1_504_000)), -1, DialogueActions(),
+        )
+    }
+
+    /** The voices are known and are being pulled apart. */
+    @Test fun dialogueApart() = shot("dialogue-apart", dim = 0.6f, then = { says("Άκουσα 3 φωνές. Τις χωρίζω όπου μιλάνε μαζί. Μπορείς να φύγεις από εδώ, συνεχίζω.") }) {
+        DialogueContent(DialogueView(Sample.dialogues[1], progress = Progress(Stage.Voices, 0.6f, voices = 3)), mutableStateOf(PlaybackState(File("a"), false, 0, 372_000)), null, DialogueActions())
     }
 
     /** Since the app takes the time: who wrote it and how long that took, and in the menu who would listen now. */

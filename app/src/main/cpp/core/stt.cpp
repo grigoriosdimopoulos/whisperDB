@@ -457,7 +457,7 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
     const bool have_vad = !config.vad_model_path.empty() && ensure_vad_locked(config.vad_model_path);
     std::vector<Stretch> stretches;
     Room room;
-    const bool looked = survey_locked(wav, have_vad, ctx_ != nullptr, [&](float fraction) {
+    const bool looked = survey_locked(wav, config.pieces, have_vad, ctx_ != nullptr, [&](float fraction) {
         if (sink.on_progress) {
             sink.on_progress(kLook * fraction);
         }
@@ -509,20 +509,30 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
 
 // Goes through the whole recording once before a word is written: where it will be cut,
 // where the detector hears voices, and whether the detector can be believed at all.
-bool SttEngine::survey_locked(WavReader & wav, bool with_detector, bool cut_between_voices,
-                              const std::function<void(float)> & on_progress, std::vector<Stretch> & stretches,
-                              Room & room, Heard & heard) {
+bool SttEngine::survey_locked(WavReader & wav, const std::vector<Span> & pieces, bool with_detector,
+                              bool cut_between_voices, const std::function<void(float)> & on_progress,
+                              std::vector<Stretch> & stretches, Room & room, Heard & heard) {
     stretches.clear();
     const int64_t total = wav.samples();
     Survey survey;
     std::vector<float> pcm;
     std::vector<float> other;  // the same sound at another loudness
     std::vector<Span> more;
+    size_t piece = 0;
     for (int64_t pos = 0; pos < total;) {
         if (cancel_) {
             return false;
         }
-        if (wav.read(pos, kBlock, pcm) <= 0) {
+        int64_t block = kBlock;
+        if (!pieces.empty()) {
+            if (piece == pieces.size()) {
+                break;
+            }
+            pos = pieces[piece].begin;
+            block = pieces[piece].end - pos;
+            ++piece;
+        }
+        if (block <= 0 || wav.read(pos, block, pcm) <= 0) {
             MLOGE("the recording cannot be read at %lld s", (long long) (pos / kRate));
             return false;
         }
@@ -558,7 +568,7 @@ bool SttEngine::survey_locked(WavReader & wav, bool with_detector, bool cut_betw
                 return false;
             }
         }
-        const bool last = pos + s.length >= total;
+        const bool last = !pieces.empty() || pos + s.length >= total;
         if (last) {
             s.cut = s.length;
         } else if (cut_between_voices && s.detected) {
@@ -920,7 +930,7 @@ bool SttEngine::detect_speech(const std::string & audio_path, const std::string 
     std::vector<Stretch> stretches;
     Room room;
     Heard numbers;
-    if (!survey_locked(wav, true, false, nullptr, stretches, room, numbers)) {
+    if (!survey_locked(wav, {}, true, false, nullptr, stretches, room, numbers)) {
         return false;
     }
     for (const Stretch & s : stretches) {

@@ -10,3 +10,6 @@ fun Context.memoryIsTight(): Boolean {
 }
 
 fun Context.memory(): ActivityManager.MemoryInfo = ActivityManager.MemoryInfo().also { getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+
+/** Whether [bytes] more would leave the system enough for everybody else. */
+fun Context.hasRoomFor(bytes: Long): Boolean = memory().let { !it.lowMemory && it.availMem - it.threshold > bytes }

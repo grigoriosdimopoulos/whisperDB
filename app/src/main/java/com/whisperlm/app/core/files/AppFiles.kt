@@ -24,6 +24,9 @@ class AppFiles @Inject constructor(@ApplicationContext private val context: Cont
     /** Models are large and can be downloaded again, so they stay out of backups. */
     val models: File get() = folder(File(context.noBackupFilesDir, "models"))
     private val unpacked: File get() = folder(File(context.noBackupFilesDir, "bundled"))
+
+    /** What each voice of a recording says by itself, while the recording is being written down. Not in the cache, which the system may empty at any time. */
+    val tracks: File get() = File(context.noBackupFilesDir, "tracks.wav")
     val gpuCache: File get() = folder(File(context.cacheDir, "gpu"))
     val libraries: File get() = File(context.applicationInfo.nativeLibraryDir)
 

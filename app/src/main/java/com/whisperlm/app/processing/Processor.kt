@@ -264,23 +264,40 @@ class Processor @Inject constructor(
             // Voices first: that is quick, and then every line appears with its speaker.
             report(id, Progress(Stage.Voices))
             // How long that took is told with the text; a try that failed told no voices apart.
-            var voicesMs = 0L
+            val clock = WorkClock()
+            // Somebody is waiting for an answer, and nobody for this: leave them the processor.
+            fun giveWay() {
+                while (llm.answering.value && job.isActive) Thread.sleep(40)
+            }
+            fun telling(from: Float, until: Float, voices: Int = 0) = { fraction: Float ->
+                clock.pause()
+                report(id, Progress(Stage.Voices, from + (until - from) * fraction, voices = voices))
+                giveWay()
+                clock.resume()
+            }
             val diarization = try {
-                val clock = WorkClock()
-                speakers.diarize(audio) {
-                    clock.pause()
-                    report(id, Progress(Stage.Voices, it))
-                    clock.resume()
-                }.also {
-                    clock.pause()
-                    voicesMs = clock.ms
-                }
+                speakers.diarize(audio, telling(0f, 0.3f))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 // Better a transcript without speakers than no transcript.
-                Diarization(emptyList(), emptyList())
+                Diarization.NONE
             }
+            // Of several people each one is listened to alone, also where they talk at the same time. If the app has come to a
+            // bad end over this conversation before, that may have been what was too much.
+            val tracks = if (diarization.voices.size < 2) null else try {
+                speakers.takeApart(audio, diarization, files.tracks, split = deaths == 0, telling(0.3f, 1f, diarization.voices.size)).takeIf { it.pieces.isNotEmpty() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // All of them together, then. There may be no room for the file.
+                null
+            }
+            clock.pause()
+            val voicesMs = if (diarization === Diarization.NONE) 0 else clock.ms
+            val sound = if (tracks != null) files.tracks else audio
+            val pieces = tracks?.pieces.orEmpty().flatMap { listOf(it.begin, it.end) }.toLongArray()
+            fun lines(segments: List<TranscriptSegment>) = if (tracks != null) Aligner.align(segments, tracks) else Aligner.align(segments, diarization.turns)
 
             var soFar = Progress(Stage.Words, voices = diarization.voices.size)
             val language = settings.current().language
@@ -288,14 +305,13 @@ class Processor @Inject constructor(
             fun moved(fraction: Float) {
                 soFar = soFar.copy(fraction = fraction)
                 report(id, soFar)
-                // Somebody is waiting for an answer, and nobody for this: leave them the processor.
-                while (llm.answering.value && job.isActive) Thread.sleep(40)
+                giveWay()
             }
             val listener = object : WhisperEngine.Listener {
                 override fun onProgress(fraction: Float) = moved(fraction)
 
                 override fun onSegment(segment: TranscriptSegment) {
-                    soFar = soFar.copy(lines = soFar.lines + Aligner.align(listOf(segment), diarization.turns))
+                    soFar = soFar.copy(lines = (soFar.lines + lines(listOf(segment))).sortedBy { it.startMs })
                     report(id, soFar)
                 }
 
@@ -334,7 +350,7 @@ class Processor @Inject constructor(
                         try {
                             heard = tryout.alone {
                                 guard.begin(CrashGuard.Work.Hearing, ear.name)
-                                whisper.transcribe(audio, language, names, listener, ear.file, doubts = judge || listeners > 1)
+                                whisper.transcribe(sound, language, names, listener, ear.file, doubts = judge || listeners > 1, pieces = pieces)
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -351,7 +367,8 @@ class Processor @Inject constructor(
                     val transcript = heard
                     // The silence of a file that is not there any more says nothing about the one that is.
                     if (transcript.segments.isEmpty() && gone(ear)) throw NoModelException(GONE)
-                    transcript
+                    // The tracks may be shorter than the recording, or longer.
+                    if (tracks == null) transcript else transcript.copy(heard = transcript.heard?.copy(totalMs = dialogue.durationMs))
                 },
                 trial = { ear, before ->
                     if (!ear.file.exists()) throw NoModelException(GONE)
@@ -389,10 +406,10 @@ class Processor @Inject constructor(
                 try {
                     val heard = tryout.alone {
                         guard.begin(CrashGuard.Work.Hearing, ear.name)
-                        whisper.transcribe(audio, language, names, object : WhisperEngine.Listener {
+                        whisper.transcribe(sound, language, names, object : WhisperEngine.Listener {
                             override fun onProgress(fraction: Float) = moved(fraction)
                             override fun onSegment(segment: TranscriptSegment) = Unit
-                        }, ear.file)
+                        }, ear.file, pieces = pieces)
                     }
                     others += heard
                     Witness(heard.segments.flatMap { it.words }, if (ear.sharp) Council.SHARP_SAY else Council.WHISPER_SAY)
@@ -415,7 +432,7 @@ class Processor @Inject constructor(
                 Council().settle(written, witnesses)
             }
             val transcript = outcome.transcript.copy(heard = written.heard?.copy(along = witnesses.size, judged = outcome.judged, settled = outcome.changes))
-            val lines = Aligner.align(transcript.segments, diarization.turns)
+            val lines = lines(transcript.segments)
             report(id, Progress(Stage.Storing, 1f, lines, diarization.voices.size))
             withContext(NonCancellable) {
                 if (store(id, transcript.copy(heard = transcript.heard?.copy(voicesMs = voicesMs)), lines, diarization)) {
@@ -442,6 +459,7 @@ class Processor @Inject constructor(
             dialogues.markFailed(id)
         } finally {
             guard.end(CrashGuard.Work.Listening)
+            files.tracks.delete()
             _progress.update { it - id }
         }
     }
