@@ -77,14 +77,77 @@ class EarsTest {
 
         assertEquals("Στη δοκιμή έγραψε σωστά 38 από τις 39 λέξεις", trialInWords(Trial(38, 40), sharp = true))
         assertEquals("Στη δοκιμή έγραψε σωστά 3 από τις 39 λέξεις", trialInWords(Trial(3, 9), sharp = false))
-        assertTrue(trialInWords(Trial(3, 9), sharp = true).startsWith("Στη δοκιμή έγραψε σωστά 3 από τις 39 λέξεις. Δεν δουλεύει σωστά σε αυτό το κινητό"))
+        assertTrue(trialInWords(Trial(3, 9), sharp = true).startsWith("Στη δοκιμή έγραψε σωστά 3 από τις 39 λέξεις. Δεν δουλεύει σωστά σε αυτό το κινητό."))
         assertEquals("Each end has words of its own", End.entries.size, End.entries.map { trialInWords(Trial(end = it), sharp = true) }.toSet().size)
         assertEquals("What the phone is not enough for", listOf(End.Fatal, End.Slow), End.entries.filter { Trial(end = it).tooMuch })
         assertTrue("The words say the time that the app allows", "${Tryout.LIMIT_MS / 60_000}" == "5" && "πέντε λεπτά" in trialInWords(Trial(end = End.Slow), sharp = false))
         assertTrue("What the app does about it stands where the reason stands", listOf(End.Fatal, End.Slow).all { "δεν του δίνω συνομιλία πριν περάσει τη δοκιμή («Δοκιμή ξανά»)" in trialInWords(Trial(end = it), sharp = true) })
         // Another copy of the file mends what may be the fault of the file, and nothing else.
-        assertEquals("Also where it ran to its end and wrote other words", listOf(End.Done, End.Unreadable, End.Broken), End.entries.filter { fetchAgain(Trial(end = it), sharp = true) })
-        assertTrue(fetchAgain(Trial(3, 9), sharp = true) && !fetchAgain(Trial(3, 9), sharp = false) && !fetchAgain(Trial(38, 40), sharp = true) && !fetchAgain(null, sharp = true))
+        assertEquals("Also where it ran to its end and wrote other words", listOf(End.Done, End.Unreadable, End.Broken), End.entries.filter { fetchAgain(Trial(end = it, light = true), sharp = true) })
+        assertEquals("One with a single way has nothing left either", listOf(End.Unreadable, End.Broken), End.entries.filter { fetchAgain(Trial(end = it), sharp = false) })
+        assertTrue(!fetchAgain(Trial(38, 40), sharp = true) && !fetchAgain(null, sharp = true))
+    }
+
+    /** Whoever is told to fetch a gigabyte once more has to be told so for a reason. */
+    @Test fun nobodyIsSentForAnotherFileBeforeEverythingWasTried() {
+        for (end in listOf(End.Done, End.Unreadable, End.Broken)) for (trial in listOf(Trial(end = end), Trial.decode("0 0 $end")!!)) {
+            assertFalse("$trial", fetchAgain(trial, sharp = true))
+            assertTrue("$trial", "Μην το κατεβάσεις ακόμα ξανά: στην επόμενη δοκιμή θα ελέγξω το αρχείο του, και αν χρειαστεί θα ακούσει με δεύτερο τρόπο." in trialInWords(trial, sharp = true))
+        }
+        assertTrue("A Whisper that an older version failed", trialInWords(Trial.decode("0 0 Broken")!!, sharp = false).endsWith("στην επόμενη δοκιμή θα ελέγξω το αρχείο του."))
+        // Written for another program: the same file once more would be no better, whether it is known or not.
+        for (foreign in listOf(Trial(end = End.Foreign), Trial(end = End.Foreign, light = true), Trial(end = End.Foreign, pieces = 84))) {
+            assertFalse(fetchAgain(foreign, sharp = true) || foreign.mayYetWork(sharp = true))
+            assertTrue("Μην το κατεβάσεις ξανά, πάρε ένα από αυτά που προτείνω." in trialInWords(foreign, sharp = true))
+        }
+        // Everything was tried, and nobody knows how the file should be.
+        assertEquals("Σταμάτησε από σφάλμα. Κατέβασε ξανά το αρχείο του, ή διάλεξε άλλο.", trialInWords(Trial(end = End.Broken, light = true), sharp = true))
+    }
+
+    /** Nobody is sent to download a gigabyte once more for a file that is right. */
+    @Test fun onlyADamagedFileIsFetchedAgain() {
+        for (end in End.entries) {
+            val right = Trial(end = end, light = true, pieces = 84)
+            assertFalse("$end", fetchAgain(right, sharp = true))
+            val words = trialInWords(right, sharp = true)
+            assertTrue(words, "κατέβασ" !in words.lowercase() || "μην το κατεβάσεις ξανά" in words)
+            val hurt = right.copy(hurt = 3)
+            assertTrue("$end", fetchAgain(hurt, sharp = true))
+            assertTrue(trialInWords(hurt, sharp = true).startsWith("Το αρχείο του χάλασε στη λήψη: 3 από τα 84 κομμάτια του είναι λάθος. Κατέβασέ το ξανά"))
+        }
+        // One that works all the same says both.
+        val works = Trial(38, 40, pieces = 84, hurt = 1)
+        assertTrue(fetchAgain(works, sharp = true))
+        assertTrue(trialInWords(works, sharp = true).startsWith("Στη δοκιμή έγραψε σωστά 38 από τις 39 λέξεις, αλλά το αρχείο του χάλασε στη λήψη: 1 από τα 84 κομμάτια"))
+        assertEquals("Στη δοκιμή έγραψε σωστά 38 από τις 39 λέξεις", trialInWords(Trial(38, 40, pieces = 84), sharp = true))
+        assertEquals(
+            "Στη δοκιμή έγραψε σωστά 38 από τις 39 λέξεις. Ακούει με τρόπο που θέλει λίγη μνήμη, γιατί ο συνηθισμένος εδώ δεν δούλεψε.",
+            trialInWords(Trial(38, 40, light = true, pieces = 84), sharp = true),
+        )
+        // What was too much in the usual way has another one to go, a model with only one way does not.
+        for (end in listOf(End.Fatal, End.Slow)) {
+            assertTrue("Στην επόμενη δοκιμή θα ακούσει με τρόπο που θέλει πολύ λιγότερη μνήμη." in trialInWords(Trial(end = end), sharp = true))
+            for (last in listOf(trialInWords(Trial(end = end, light = true), sharp = true), trialInWords(Trial(end = end), sharp = false), trialInWords(Trial.decode("0 0 $end")!!, sharp = false))) {
+                assertTrue(last, "επόμενη δοκιμή" !in last && "Διάλεξε" in last)
+            }
+        }
+    }
+
+    @Test fun whichWayAModelGoesNext() {
+        fun next(trial: Trial, sharp: Boolean = true) = trial.goesLight(sharp) to trial.mayYetWork(sharp)
+        assertEquals("It works as it always did", false to false, next(Trial(38, 40)))
+        assertEquals("It works in the light way", true to false, next(Trial(38, 40, light = true)))
+        assertEquals("Nothing is left to try", false to false, next(Trial(3, 9, light = true)))
+        for (end in listOf(End.Unreadable, End.Broken, End.Done)) assertEquals("Only the usual way has failed, in a conversation or because nobody came to the other one", true to true, next(Trial(end = end)))
+        assertEquals("Its file is none for this app, whichever way", false, next(Trial(end = End.Foreign)).second)
+        for (end in listOf(End.Fatal, End.Slow)) assertEquals("$end", listOf(true to true, true to false), listOf(false, true).map { next(Trial(end = end, light = it)) })
+        assertEquals("A version of the app that never looked at the file has failed it", false to true, next(Trial.decode("0 0 Unreadable")!!))
+        assertEquals("And let it pass", false to false, next(Trial.decode("38 40 Done")!!))
+        assertEquals("A damaged file is as damaged in the other way", false to false, next(Trial(end = End.Broken, pieces = 84, hurt = 3)))
+        // Whisper has only one way. What an older version failed is looked at once more, for its file; but one that was too much for the phone would be so again.
+        for (end in End.entries.filter { it != End.Done }) {
+            assertEquals("$end", listOf(false to false, false to (end == End.Unreadable || end == End.Broken)), listOf(false, null).map { next(Trial(end = end, light = it), sharp = false) })
+        }
     }
 
     @Test fun nobodyIsPromisedAModelThatMayNotListen() {
@@ -116,8 +179,11 @@ class EarsTest {
     }
 
     @Test fun aTrialIsReadAsItWasWritten() {
-        for (trial in listOf(Trial(38, 40), Trial()) + End.entries.map { Trial(2, 5, it) }) assertEquals(trial, Trial.decode(trial.encoded()))
-        for (nonsense in listOf("", "38", "38 40", "38 40 Sometime", "x 40 Done", "38 40 Done more")) assertNull(nonsense, Trial.decode(nonsense))
+        for (trial in listOf(Trial(38, 40), Trial(), Trial(1, 2, light = true, pieces = 84, hurt = 3)) + End.entries.flatMap { listOf(Trial(2, 5, it), Trial(2, 5, it, light = null)) }) {
+            assertEquals(trial, Trial.decode(trial.encoded()))
+        }
+        assertEquals("As version 2.4 wrote it", Trial(38, 40, light = null), Trial.decode("38 40 Done"))
+        for (nonsense in listOf("", "38", "38 40", "38 40 Sometime", "x 40 Done", "38 40 Done more", "38 40 Done Heavy 84 0", "38 40 Done Light 84", "38 40 Done Light 84 x")) assertNull(nonsense, Trial.decode(nonsense))
     }
 
     /** The engine reads recordings as the app makes them, and the trial has to be one of those. */
@@ -228,7 +294,7 @@ class EarsTest {
         assertEquals(listOf(first(large), first(nano)), tried)
         // There is no other one: that is said at once, and not after an hour.
         val complaint = runCatching { relay(large, trials = mapOf(large to Trial(0, 7))) { wrote(it) } }.exceptionOrNull()
-        assertTrue(complaint.toString(), complaint is Complaint && "Το Cohere Transcribe 2 δεν δουλεύει σε αυτό το κινητό" in complaint.message!!)
+        assertTrue(complaint.toString(), complaint is Complaint && "Το Cohere Transcribe 2 δεν πέρασε τη δοκιμή σε αυτό το κινητό" in complaint.message!!)
         assertTrue(listened.isEmpty())
         assertEquals(listOf(large.name to Trial(0, 7)), retired)
         // One that has brought the app down is not asked when another can listen. Alone it is: whoever counts the deaths puts an end to that.
@@ -244,7 +310,7 @@ class EarsTest {
         // Another one may be on the phone without being among those that listen: it would not better the text that is there.
         for (tooMuch in listOf(End.Fatal, End.Slow)) {
             val refused = runCatching { relay(large, trials = mapOf(large to Trial(end = tooMuch)), alone = false) { wrote(it) } }.exceptionOrNull()
-            assertTrue(refused.toString(), refused is Complaint && "δεν δουλεύει σε αυτό το κινητό" in refused.message!!)
+            assertTrue(refused.toString(), refused is Complaint && "δεν πέρασε τη δοκιμή σε αυτό το κινητό" in refused.message!!)
             assertEquals(emptyList<String>() to listOf(large.name to Trial(end = tooMuch)), listened.map { it.first } to retired)
         }
         // The words of a trial say too little about a small Whisper, but how the trial ended counts for it as for the others.
@@ -274,7 +340,7 @@ class EarsTest {
         assertEquals(listOf(large.name to Trial(0, 0)), retired)
         // There is no other one. Then this is what went wrong, and not that nobody spoke.
         val complaint = runCatching { relay(large, trials = mapOf(large to Trial(0, 0)), written = setOf(large)) { wrote(it, words = 0) } }.exceptionOrNull()
-        assertTrue(complaint.toString(), complaint is Complaint && "Το Cohere Transcribe 2 δεν δουλεύει σε αυτό το κινητό" in complaint.message!!)
+        assertTrue(complaint.toString(), complaint is Complaint && "Το Cohere Transcribe 2 δεν πέρασε τη δοκιμή σε αυτό το κινητό" in complaint.message!!)
         assertEquals(1 to 1, listened.size to retired.size)
     }
 
@@ -299,13 +365,13 @@ class EarsTest {
         assertEquals(names(large, nano, whisper), listened.map { it.first })
         assertEquals("A small Whisper may know too little Greek for a trial to say anything", listOf(first(large), large.name, first(nano), nano.name), tried)
         // The second one is dead. That takes nothing away from what the first one found.
-        assertEquals(large.name, relay(large, nano, trials = mapOf(large to works)) { if (it == nano) throw DeadModelException("x", unreadable = true) else wrote(it, words = 0) }.ear)
+        assertEquals(large.name, relay(large, nano, trials = mapOf(large to works)) { if (it == nano) throw DeadModelException("x", End.Unreadable) else wrote(it, words = 0) }.ear)
         assertEquals(listOf(nano.name to Trial(end = End.Unreadable)), retired)
     }
 
     @Test fun aDeadModelIsReplacedAtOnce() = runTest {
-        for ((unreadable, end) in listOf(true to End.Unreadable, false to End.Broken)) {
-            val transcript = relay(large, nano, written = setOf(large, nano)) { if (it == large) throw DeadModelException("x", unreadable) else wrote(it) }
+        for (end in listOf(End.Unreadable, End.Broken, End.Foreign)) {
+            val transcript = relay(large, nano, written = setOf(large, nano)) { if (it == large) throw DeadModelException("x", end) else wrote(it) }
             assertEquals(nano.name to 0, transcript.ear to transcript.heard?.inVain)
             assertEquals(listOf(large.name to Trial(end = end)), retired)
             assertEquals("It was asked, and gave nothing", listOf(large.name to null, nano.name to large.name) to 0, listened to inPlace.size)

@@ -67,15 +67,29 @@ class CrashGuard @Inject constructor(@ApplicationContext private val context: Co
         val exits = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, 0, 16)
         return exits.any {
             it.processName == context.packageName && it.timestamp >= time &&
-                (it.reason in CRASHES || it.reason in TAKEN_AWAY && it.importance < ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
+                (it.reason in CRASHES || (it.reason in TAKEN_AWAY || it.overLimit) && it.importance < ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
         }
     }
+
+    /** What Android says about the last end of the app, for whoever is to find out why. */
+    fun lastEnd(): String {
+        if (Build.VERSION.SDK_INT < 30) return ""
+        val end = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, 0, 16).firstOrNull { it.processName == context.packageName } ?: return ""
+        return "reason ${end.reason}, status ${end.status}, importance ${end.importance}, pss ${end.pss / 1024} MB, rss ${end.rss / 1024} MB, ${end.description.orEmpty()}"
+    }
+
+    /** Android 17 ends an app whose own memory grows beyond what the phone allows to one, and at first gave no reason of its own for that. */
+    private val ApplicationExitInfo.overLimit: Boolean
+        get() = reason == MEMORY_LIMITER || reason == ApplicationExitInfo.REASON_OTHER && "MemoryLimiter" in description.orEmpty()
 
     private fun file(work: Work) = File(context.noBackupFilesDir, "begun-${work.name.lowercase()}")
 
     companion object {
         /** After so many deaths we only try again when somebody asks for it. */
         const val ENOUGH = 2
+
+        /** ApplicationExitInfo.REASON_MEMORY_LIMITER, which is newer than what the app is built with. */
+        private const val MEMORY_LIMITER = 17
 
         private val CRASHES = setOf(ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR)
 

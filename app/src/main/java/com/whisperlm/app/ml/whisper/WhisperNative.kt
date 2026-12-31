@@ -25,14 +25,21 @@ internal object WhisperNative {
         fun onHeard(numbers: LongArray)
     }
 
-    @JvmStatic external fun nativeLoad(path: ByteArray): Boolean
+    /**
+     * Null when it is loaded, and else why not, beginning with one word: unreadable, cut, foreign, memory or cpu.
+     * With [light] the weights stay in the file: slower, but with little memory of its own. Whisper has only one way.
+     */
+    @JvmStatic external fun nativeLoad(path: ByteArray, light: Boolean): ByteArray?
     @JvmStatic external fun nativeUnload()
     /** Stops the work that was, or will be, started with this ticket, and no other. */
     @JvmStatic external fun nativeCancel(ticket: Long)
     @JvmStatic external fun nativeDescription(): ByteArray
     @JvmStatic external fun nativeMultilingual(): Boolean
 
-    /** Returns the language, "?" when none was found, "" when it was stopped, "!" when the model does not work, null when it failed otherwise. */
+    /**
+     * Returns the language, "?" when none was found, "" when it was stopped, and "!" with the reason behind it when it failed.
+     * That begins with one word, too: numbers (what the model computes are none), memory, compute, sound or unloaded.
+     */
     @JvmStatic external fun nativeTranscribe(
         audio: ByteArray, vad: ByteArray, lexicon: ByteArray, language: ByteArray, names: ByteArray, doubts: Boolean, ticket: Long, listener: Listener,
     ): ByteArray?

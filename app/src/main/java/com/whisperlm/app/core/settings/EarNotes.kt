@@ -24,8 +24,21 @@ import kotlinx.coroutines.flow.map
  *
  * @param pace seconds of work for a minute of what it was given to listen to, over all its hearings that count
  * @param trial what it made of the recording that comes with the app, the last time it was tried
+ * @param details the phone, the file, and what has happened with it, for whoever is to find out why it does not work
  */
-data class EarNote(val pace: Int? = null, val trial: Trial? = null)
+data class EarNote(val pace: Int? = null, val trial: Trial? = null, val details: String? = null) {
+    /** What has happened with it, one line for each time, the latest at the end. */
+    val log: List<String> get() = details.orEmpty().lines().filter { it.startsWith(FINE) || it.startsWith(WRONG) }
+
+    /** Whether something has gone wrong that is worth telling whoever makes the app. */
+    val troubled: Boolean get() = log.any { it.startsWith(WRONG) }
+
+    companion object {
+        /** What a line of the [log] begins with. */
+        const val FINE = "· "
+        const val WRONG = "✗ "
+    }
+}
 
 /**
  * How fast and how well each hearing model has worked on this phone, by the name of its file: what somebody
@@ -40,7 +53,8 @@ class EarNotes @Inject constructor(@ApplicationContext context: Context) {
     }
 
     val all: Flow<Map<String, EarNote>> = store.data.map { saved ->
-        saved.asMap().keys.map { it.name.removePrefix(TRIAL) }.distinct().associateWith { EarNote(pace(saved, it), Trial.decode(saved[trial(it)].orEmpty())) }
+        saved.asMap().keys.map { it.name.removePrefix(TRIAL).removePrefix(DETAILS) }.distinct()
+            .associateWith { EarNote(pace(saved, it), Trial.decode(saved[trial(it)].orEmpty()), saved[details(it)]) }
     }.distinctUntilChanged()
 
     suspend fun of(model: String): EarNote = all.first()[model] ?: EarNote()
@@ -59,14 +73,19 @@ class EarNotes @Inject constructor(@ApplicationContext context: Context) {
         }
     }
 
-    suspend fun tried(model: String, trial: Trial) {
-        store.edit { it[trial(model)] = trial.encoded() }
+    /** @param trial null leaves what is noted about its trial as it is */
+    suspend fun tried(model: String, trial: Trial?, details: String? = null) {
+        store.edit {
+            if (trial != null) it[trial(model)] = trial.encoded()
+            if (details == null) it.remove(details(model)) else it[details(model)] = details
+        }
     }
 
     /** The file is gone, and one that comes later under its name may be another model. Or it has just come, and then a [pace] may still hold. */
     suspend fun forget(model: String, pace: Boolean = true) {
         store.edit {
             it.remove(trial(model))
+            it.remove(details(model))
             if (pace) it.remove(stringPreferencesKey(model))
         }
     }
@@ -81,10 +100,13 @@ class EarNotes @Inject constructor(@ApplicationContext context: Context) {
 
     private fun trial(model: String) = stringPreferencesKey(TRIAL + model)
 
+    private fun details(model: String) = stringPreferencesKey(DETAILS + model)
+
     private companion object {
         const val ENOUGH = 10_000L
 
-        /** In front of the name of a model, for its trial. No file in the app has it in its name. */
+        /** In front of the name of a model, for its trial and for the details of that. No file in the app has them in its name. */
         const val TRIAL = "?"
+        const val DETAILS = "!"
     }
 }

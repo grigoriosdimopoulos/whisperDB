@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -107,6 +108,8 @@ public:
     const uint8_t * at(size_t offset, size_t length) const {
         return offset <= size_ && length <= size_ - offset ? static_cast<const uint8_t *>(data_) + offset : nullptr;
     }
+    void * data() const { return data_; }
+    size_t size() const { return size_; }
     // The pages can be read from the file again if they are ever needed.
     void forget() const {
         if (data_) {
@@ -299,13 +302,13 @@ struct CohereModel::Impl {
     ggml_tensor *cache_k = nullptr, *cache_v = nullptr;
     int cache_rows = 0;
 
-    bool broken = false;  // something that was computed for the last piece is not a number
+    std::string problem;  // what went wrong with the last piece
 
     bool stopped() const { return cancel && cancel->load(); }
 
-    bool load(const std::string & path, int threads, std::string & error);
+    bool load(const std::string & path, int threads, bool light, std::string & error);
     bool read_header(const gguf_context * g, std::string & error);
-    bool copy_weights(const gguf_context * g, const ggml_context * meta, std::string & error);
+    bool place_weights(const gguf_context * g, const ggml_context * meta, bool light, std::string & error);
     bool take_tensors(std::string & error);
     ggml_tensor * tensor(const std::string & tensor_name, std::string & missing);
 
@@ -386,7 +389,7 @@ bool CohereModel::Impl::read_header(const gguf_context * g, std::string & error)
     labels = h.integers(base + "ctc.token_to_label");
     const std::vector<std::string> rules = h.texts("tokenizer.ggml.merges");
     if (!h.problem().empty()) {
-        error = "missing in the file: " + h.problem();
+        error = "foreign: missing in the file: " + h.problem();
         return false;
     }
     const auto style = std::find(styles.begin(), styles.end(), "verbatim");
@@ -398,7 +401,7 @@ bool CohereModel::Impl::read_header(const gguf_context * g, std::string & error)
         s.languages.size() != s.language_ids.size() || styles.size() != style_ids.size() || style == styles.end() ||
         s.label_layer >= s.enc_layers || s.edge_layer >= s.enc_layers || s.blank != s.labels - 1 ||
         s.longest < 64 || s.seconds < 5) {
-        error = "this version of the model is not supported";
+        error = "foreign: this version of the model is not supported";
         return false;
     }
     s.verbatim = style_ids[(size_t) (style - styles.begin())];
@@ -469,11 +472,24 @@ bool weaves(ggml_backend_buffer_type_t type, ggml_backend_dev_t dev, const ggml_
 
 } // namespace
 
-bool CohereModel::Impl::copy_weights(const gguf_context * g, const ggml_context * meta, std::string & error) {
+// Copies the weights into memory of our own, their rows woven together in the order that is
+// fastest on this CPU. The light way copies nothing: they are used where they lie in the file.
+// Their pages then belong to the file, so the phone can take them back when it needs the room,
+// they do not count as memory of the app, and the plain kernels do the work.
+bool CohereModel::Impl::place_weights(const gguf_context * g, const ggml_context * meta, bool light, std::string & error) {
     ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     ggml_backend_buffer_type_t plain = ggml_backend_dev_buffer_type(dev);
     std::vector<ggml_backend_buffer_type_t> kinds;
-    if (auto extra = cpu_proc<ggml_backend_dev_get_extra_bufts_t>("ggml_backend_dev_get_extra_bufts")) {
+    ggml_backend_buffer_t in_file = nullptr;
+    if (light) {
+        in_file = ggml_backend_cpu_buffer_from_ptr(file.data(), file.size());
+        if (!in_file) {
+            error = "memory: no room for the weights";
+            return false;
+        }
+        ggml_backend_buffer_set_usage(in_file, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        buffers.emplace_back(in_file);
+    } else if (auto extra = cpu_proc<ggml_backend_dev_get_extra_bufts_t>("ggml_backend_dev_get_extra_bufts")) {
         for (ggml_backend_buffer_type_t * b = extra(dev); b && *b; ++b) {
             kinds.push_back(*b);
         }
@@ -513,7 +529,11 @@ bool CohereModel::Impl::copy_weights(const gguf_context * g, const ggml_context 
         ggml_tensor * t = ggml_dup_tensor(places[kind], like);
         ggml_set_name(t, tensor_name.c_str());
         tensors[tensor_name] = t;
-        copies.push_back({t, from});
+        if (in_file && from) {
+            ggml_backend_tensor_alloc(in_file, t, const_cast<uint8_t *>(from));
+        } else {
+            copies.push_back({t, from});
+        }
     };
 
     const size_t start = gguf_get_data_offset(g);
@@ -523,14 +543,14 @@ bool CohereModel::Impl::copy_weights(const gguf_context * g, const ggml_context 
         const ggml_tensor * like = ggml_get_tensor(const_cast<ggml_context *>(meta), tensor_name.c_str());
         const uint8_t * from = like ? file.at(start + gguf_get_tensor_offset(g, i), ggml_nbytes(like)) : nullptr;
         if (!from) {
-            error = "the file is cut short";
+            error = "cut: the file ends after " + std::to_string(file.size()) + " bytes, before " + tensor_name;
             return false;
         }
         const bool numbers = like->type == GGML_TYPE_F32;
         if (tensor_name.compare(0, 9, "frontend.") == 0 || tensor_name.compare(0, 7, "ts.ctc.") == 0 ||
             tensor_name.find(".conv.bn.") != std::string::npos) {
             if (!numbers) {
-                error = "unexpected type of " + tensor_name;
+                error = "foreign: unexpected type of " + tensor_name;
                 return false;
             }
             kept[tensor_name] = reinterpret_cast<const float *>(from);
@@ -555,7 +575,7 @@ bool CohereModel::Impl::copy_weights(const gguf_context * g, const ggml_context 
         const auto it = kept.find(tensor_name);
         const ggml_tensor * like = ggml_get_tensor(const_cast<ggml_context *>(meta), tensor_name.c_str());
         if (it == kept.end() || !like || ggml_nelements(like) != count) {
-            error = "missing in the file: " + tensor_name;
+            error = "foreign: missing in the file: " + tensor_name;
             return nullptr;
         }
         return it->second;
@@ -577,7 +597,7 @@ bool CohereModel::Impl::copy_weights(const gguf_context * g, const ggml_context 
         }
         ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors_from_buft(places[i], kinds[i]);
         if (!buffer) {
-            error = "not enough memory";
+            error = "memory: no room for the weights";
             return false;
         }
         ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -621,7 +641,9 @@ bool CohereModel::Impl::copy_weights(const gguf_context * g, const ggml_context 
         ggml_backend_tensor_set(tensors[to + ".scale"], scale.data(), 0, scale.size() * sizeof(float));
         ggml_backend_tensor_set(tensors[to + ".shift"], shift.data(), 0, shift.size() * sizeof(float));
     }
-    file.forget();
+    if (!light) {
+        file.forget();
+    }
     return true;
 }
 
@@ -724,7 +746,7 @@ bool CohereModel::Impl::take_tensors(std::string & error) {
     edge_out = get("ts.boundary.classifier.weight");
     edge_out_b = get("ts.boundary.classifier.bias");
     if (!missing.empty()) {
-        error = "missing in the file: " + missing;
+        error = "foreign: missing in the file: " + missing;
         return false;
     }
     // The graphs below trust these sizes.
@@ -734,36 +756,40 @@ bool CohereModel::Impl::take_tensors(std::string & error) {
         !fits(dec[0].q, shape.dec_width, (int64_t) shape.dec_heads * shape.dec_head) ||
         !fits(dec[0].k, shape.dec_width, (int64_t) shape.dec_kv_heads * shape.dec_head) ||
         !fits(enc[0].depth, shape.kernel, 1) || !fits(edge_step, shape.edge_width, shape.frames_per_step)) {
-        error = "this version of the model is not supported";
+        error = "foreign: this version of the model is not supported";
         return false;
     }
     return true;
 }
 
-bool CohereModel::Impl::load(const std::string & path, int threads, std::string & error) {
+bool CohereModel::Impl::load(const std::string & path, int threads, bool light, std::string & error) {
     ggml_context * meta_raw = nullptr;
     gguf_init_params params{true, &meta_raw};
     GgufPtr g(gguf_init_from_file(path.c_str(), params));
     ContextPtr meta(meta_raw);
-    if (!g || !meta || !file.open(path)) {
-        error = "cannot read the file";
+    if (!file.open(path)) {
+        error = std::string("unreadable: ") + std::strerror(errno);
+        return false;
+    }
+    if (!g || !meta) {
+        error = "unreadable: its description makes no sense";
         return false;
     }
     ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     if (!dev) {
-        error = "no CPU backend";
+        error = "cpu: no backend for it";
         return false;
     }
     backend.reset(ggml_backend_dev_init(dev, nullptr));
     if (!backend) {
-        error = "no CPU backend";
+        error = "cpu: no backend for it";
         return false;
     }
     team.start(backend.get(), threads);
     if (auto set_abort = cpu_proc<ggml_backend_set_abort_callback_t>("ggml_backend_set_abort_callback")) {
         set_abort(backend.get(), [](void * self) { return static_cast<Impl *>(self)->stopped(); }, this);
     }
-    if (!read_header(g.get(), error) || !copy_weights(g.get(), meta.get(), error) || !take_tensors(error)) {
+    if (!read_header(g.get(), error) || !place_weights(g.get(), meta.get(), light, error) || !take_tensors(error)) {
         return false;
     }
     enc_alloc.reset(ggml_gallocr_new(ggml_backend_dev_buffer_type(dev)));
@@ -838,7 +864,7 @@ ggml_tensor * CohereModel::Impl::edge_head(ggml_context * c, ggml_tensor * mel_i
 }
 
 bool CohereModel::Impl::listen(const float * pcm, int64_t count) {
-    broken = false;
+    problem.clear();
     steps = 0;
     frames = MelFrontend::frames(count);
     samples = count;
@@ -943,7 +969,7 @@ bool CohereModel::Impl::listen(const float * pcm, int64_t count) {
     }
 
     if (!ggml_gallocr_alloc_graph(enc_alloc.get(), graph)) {
-        MLOGE("not enough memory to listen");
+        problem = "memory: no room to listen";
         steps = 0;
         return false;
     }
@@ -954,6 +980,7 @@ bool CohereModel::Impl::listen(const float * pcm, int64_t count) {
     }
     ggml_backend_tensor_set(positions, at.data(), 0, at.size() * sizeof(int32_t));
     if (ggml_backend_graph_compute(backend.get(), graph) != GGML_STATUS_SUCCESS || stopped()) {
+        problem = "compute: listening broke off";
         steps = 0;
         return false;
     }
@@ -968,8 +995,7 @@ bool CohereModel::Impl::listen(const float * pcm, int64_t count) {
 
     std::vector<float> heard;
     if (!numbers_of(x, heard) || !numbers_of(enc_out, heard)) {
-        MLOGE("what was heard are no numbers");
-        broken = true;
+        problem = "numbers: what was heard are none";
         steps = 0;
         return false;
     }
@@ -1065,6 +1091,7 @@ bool CohereModel::Impl::step(const std::vector<Cell> & cells, int first_row, std
     ggml_build_forward_expand(graph, out);
 
     if (!ggml_gallocr_alloc_graph(dec_alloc.get(), graph)) {
+        problem = "memory: no room to write";
         return false;
     }
     std::vector<int32_t> values((size_t) n);
@@ -1085,12 +1112,12 @@ bool CohereModel::Impl::step(const std::vector<Cell> & cells, int first_row, std
     ggml_backend_tensor_set(mask, zeros.data(), 0, zeros.size() * sizeof(uint16_t));
 
     if (ggml_backend_graph_compute(backend.get(), graph) != GGML_STATUS_SUCCESS || stopped()) {
+        problem = "compute: writing broke off";
         return false;
     }
     std::vector<float> inside;
     if (!numbers_of(x, inside) || !numbers_of(out, logits)) {
-        MLOGE("what is to be written are no numbers");
-        broken = true;
+        problem = "numbers: what is to be written are none";
         return false;
     }
     return true;
@@ -1137,6 +1164,7 @@ bool CohereModel::Impl::read(const ReadOptions & options, std::vector<Reading> &
     // Nobody speaks more than about 14 tokens a second.
     const int limit = std::min(s.longest - begin - 1, 48 + (int) (samples * 14 / CohereModel::kRate));
     if (!make_cache(begin + limit * beams)) {
+        problem = "memory: no room to write";
         return false;
     }
 
@@ -1695,9 +1723,9 @@ bool CohereModel::recognises(const std::string & path) {
            text.find(kArchitecture) != std::string::npos;
 }
 
-bool CohereModel::load(const std::string & path, int threads, std::string & error) {
+bool CohereModel::load(const std::string & path, int threads, bool light, std::string & error) {
     impl_ = std::make_unique<Impl>();
-    if (!impl_->load(path, threads, error)) {
+    if (!impl_->load(path, threads, light, error)) {
         impl_.reset();
         return false;
     }
@@ -1735,8 +1763,8 @@ bool CohereModel::words(const Reading & reading, const ReadOptions & options, st
     return impl_ && impl_->words(reading, options, out);
 }
 
-bool CohereModel::broken() const {
-    return impl_ && impl_->broken;
+std::string CohereModel::problem() const {
+    return impl_ ? impl_->problem : "";
 }
 
 bool CohereModel::encoded(std::vector<float> & out, int & frames, int & width) const {

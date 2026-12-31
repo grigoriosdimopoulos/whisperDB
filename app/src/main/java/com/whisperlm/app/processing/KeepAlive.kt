@@ -41,6 +41,9 @@ class KeepAlive @Inject constructor(@ApplicationContext private val context: Con
     val inFront: Boolean
         get() = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
 
+    /** Whether a recording is being made. Nothing heavy is to begin by itself then: should it bring the app down, the rest of the conversation would be lost. */
+    val recording: Boolean get() = wakefulness.holds("recording")
+
     suspend fun whileWorking(block: suspend () -> Unit) = counted {
         // Not allowed from the background; then the work simply runs for as long as Android lets us.
         runCatching { ContextCompat.startForegroundService(context, Intent(context, ProcessingService::class.java)) }

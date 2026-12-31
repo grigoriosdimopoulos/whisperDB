@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.ui.brain.Brain
 import com.whisperlm.app.ui.brain.BrainBackground
 import com.whisperlm.app.ui.brain.LocalBrain
@@ -79,6 +80,9 @@ fun MnemeRoot(model: RootModel) {
             if (words) brain.spark(9)
             messages.show(if (words) "Έτοιμη: ${it.title}" else "Δεν ξεχώρισα λόγια: ${it.title}", Glyphs.Dialogues)
         }
+    }
+    LaunchedEffect(model) {
+        model.recovered.collect { messages.show("Το ${Recommended.title(it)} δουλεύει τώρα" + if (it.active) " και είναι σε χρήση" else "", Glyphs.Ear) }
     }
     // Every step out of the initiation and into the app is an arrival.
     LaunchedEffect(settings.onboarded) { if (curtain.open) brain.arrive() }

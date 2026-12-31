@@ -46,9 +46,11 @@ std::vector<std::string> to_list(const std::string & text) {
 
 extern "C" {
 
-JNIEXPORT jboolean JNICALL
-Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeLoad(JNIEnv * env, jclass, jbyteArray path) {
-    return engine().load(to_string(env, path)) ? JNI_TRUE : JNI_FALSE;
+// Null when it is loaded, and else why not, see SttEngine::load.
+JNIEXPORT jbyteArray JNICALL
+Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeLoad(JNIEnv * env, jclass, jbyteArray path, jboolean light) {
+    std::string error;
+    return engine().load(to_string(env, path), light, error) ? nullptr : to_bytes(env, error);
 }
 
 JNIEXPORT void JNICALL
@@ -164,11 +166,8 @@ Java_com_whisperlm_app_ml_whisper_WhisperNative_nativeTranscribe(JNIEnv * env, j
     if (r.cancelled) {
         return to_bytes(env, "");
     }
-    if (r.broken) {
-        return to_bytes(env, "!");
-    }
     if (!r.ok) {
-        return nullptr;
+        return to_bytes(env, "!" + r.problem);
     }
     // What became of the sound: the order is that of Heard.of in Models.kt.
     const Heard & h = r.heard;

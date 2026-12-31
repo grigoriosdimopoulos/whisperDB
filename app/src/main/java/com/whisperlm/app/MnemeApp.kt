@@ -46,10 +46,12 @@ class MnemeApp : Application() {
             importer.get().arrived.collect { model ->
                 when (model.kind) {
                     ModelKind.Chat -> if (llm.get().reload()) llm.get().testGpu()
-                    ModelKind.Speech -> tryout.get().welcome(model)
+                    // It may have to wait for a long conversation, and what arrives after it does not wait with it.
+                    ModelKind.Speech -> launch { tryout.get().welcome(model) }
                 }
             }
         }
+        scope.get().launch { tryout.get().secondChances() }
     }
 
     @Suppress("OVERRIDE_DEPRECATION")

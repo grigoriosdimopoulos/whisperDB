@@ -565,7 +565,7 @@ private fun Unfinished(view: DialogueView, actions: DialogueActions) {
                                 progress?.along != null -> "Το κείμενο γράφτηκε. Για όσα έμειναν αμφίβολα ακούει και το ${progress.along}."
                                 progress?.judging == true -> "Το κείμενο γράφτηκε. Όπου μια φράση ακούγεται με δύο τρόπους, ο νους λέει ποιος βγάζει νόημα."
                                 progress?.after != null -> "Το ${progress.after} δεν έγραψε τίποτα. Τώρα την ακούει το ${progress.ear}."
-                                progress?.instead != null -> "Το ${progress.instead} δεν δουλεύει σε αυτό το κινητό. Την ακούει το ${progress.ear}."
+                                progress?.instead != null -> "Το ${progress.instead} δεν πέρασε τη δοκιμή σε αυτό το κινητό. Τη συνομιλία την ακούει το ${progress.ear}."
                                 old -> "Το κείμενο από κάτω είναι το παλιό. Θα το αλλάξω όταν τελειώσω."
                                 progress?.again == true -> "Με την πρώτη δεν ξεχώρισα λόγια. Τώρα ακούω κάθε δευτερόλεπτό της."
                                 voices > 0 -> "Άκουσα ${Format.count(voices, "φωνή", "φωνές")}. Μπορείς να φύγεις από εδώ, συνεχίζω."

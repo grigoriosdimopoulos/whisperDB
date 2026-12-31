@@ -3,7 +3,9 @@ package com.whisperlm.app.ml.whisper
 import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.WorkClock
 import com.whisperlm.app.core.files.AppFiles
+import com.whisperlm.app.core.settings.EarNotes
 import com.whisperlm.app.domain.Heard
+import com.whisperlm.app.domain.Trial
 import com.whisperlm.app.ml.NativeRuntime
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
@@ -24,8 +26,8 @@ import kotlinx.coroutines.withContext
 
 class NoModelException(message: String) : Complaint(message)
 
-/** The hearing model is to blame, and not the recording: its file cannot be read, or what comes out of it are no numbers. */
-class DeadModelException(message: String, val unreadable: Boolean) : Complaint(message)
+/** The hearing model is to blame, and not the recording: its file cannot be read, or what comes out of it are no numbers. The [end] says which. */
+class DeadModelException(message: String, val end: Trial.End, reason: String = "") : Complaint(message, reason)
 
 /**
  * Writes down what is said in a recording, with the hearing model that is active or with
@@ -36,12 +38,16 @@ class WhisperEngine @Inject constructor(
     private val runtime: NativeRuntime,
     private val store: ModelStore,
     private val files: AppFiles,
+    private val notes: EarNotes,
 ) {
     private val dispatcher = Executors.newSingleThreadExecutor { Thread(it, "mneme-whisper") }.asCoroutineDispatcher()
     private var loaded: File? = null
 
     /** When the [loaded] file was written: another one may take its place, under its name. */
     private var stamp = 0L
+
+    /** Whether it was loaded in the light way, see [WhisperNative.nativeLoad]. */
+    private var lightly = false
 
     /** Every piece of work has its own number, so that a wish to stop reaches that work and no other. */
     private val tickets = AtomicLong()
@@ -59,10 +65,14 @@ class WhisperEngine @Inject constructor(
      * @param names people who may be mentioned: they are words that exist, whatever the dictionary says
      * @param model the file of the hearing model that is to listen; null for the one in use
      * @param doubts also hand out how else it could have read what it was not sure of
+     * @param light in which of the two ways the model is to work; null for the one that its trial speaks for
      */
-    suspend fun transcribe(audio: File, language: String, names: List<String>, listener: Listener, model: File? = null, doubts: Boolean = false): Transcript =
+    suspend fun transcribe(
+        audio: File, language: String, names: List<String>, listener: Listener, model: File? = null, doubts: Boolean = false, light: Boolean? = null,
+    ): Transcript =
         cancellable { ticket ->
-            ensureLoaded(model ?: store.active(ModelKind.Speech) ?: throw NoModelException("Δεν έχει οριστεί μοντέλο ακοής."))
+            val file = model ?: store.active(ModelKind.Speech) ?: throw NoModelException("Δεν έχει οριστεί μοντέλο ακοής.")
+            ensureLoaded(file, light ?: (notes.of(file.name).trial?.goesLight(sharp = true) == true))
             // Reading a large model takes half a minute, and somebody may have changed their mind.
             ensureActive()
             val readings = Readings()
@@ -105,13 +115,20 @@ class WhisperEngine @Inject constructor(
                         heard = Heard.of(numbers)
                     }
                 },
-            )?.let { String(it) } ?: throw Complaint("Η μεταγραφή σταμάτησε από σφάλμα.")
+            )?.let { String(it) } ?: throw Complaint("Η μεταγραφή σταμάτησε από σφάλμα.", "nothing came back")
             if (detected.isEmpty()) {
                 // It was stopped. If nobody here asked for that, the half that was written is no transcript.
                 ensureActive()
                 throw Complaint("Η ακρόαση διακόπηκε πριν τελειώσει.")
             }
-            if (detected == BROKEN) throw DeadModelException("Το μοντέλο ακοής χάλασε πάνω στη δουλειά: βγάζει αριθμούς που δεν είναι αριθμοί.", unreadable = false)
+            if (detected.startsWith(FAILED)) {
+                val reason = detected.removePrefix(FAILED)
+                when (reason.substringBefore(':')) {
+                    "numbers" -> throw DeadModelException("Το μοντέλο ακοής χάλασε πάνω στη δουλειά: βγάζει αριθμούς που δεν είναι αριθμοί.", Trial.End.Broken, reason)
+                    "memory" -> throw Complaint(NO_ROOM, reason)
+                    else -> throw Complaint("Η μεταγραφή σταμάτησε από σφάλμα.", reason)
+                }
+            }
             clock.pause()
             // Only the words that were kept count: what the model makes up over a noise is thrown away above.
             val segments = readings.segments
@@ -123,16 +140,23 @@ class WhisperEngine @Inject constructor(
         loaded = null
     }
 
-    private fun ensureLoaded(file: File) {
+    private fun ensureLoaded(file: File, light: Boolean) {
         val now = file.lastModified()
-        if (loaded == file && stamp == now) return
-        if (!runtime.available) throw Complaint("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
+        if (loaded == file && stamp == now && lightly == light) return
+        if (!runtime.available) throw Complaint(WRONG_CPU, "cpu: no library for it")
         loaded = null
-        if (!WhisperNative.nativeLoad(file.path.toByteArray())) {
-            throw DeadModelException("Το μοντέλο ακοής δεν διαβάζεται. Ίσως δεν κατέβηκε ολόκληρο.", unreadable = true)
+        val reason = WhisperNative.nativeLoad(file.path.toByteArray(), light)?.let { String(it) }
+        when (reason?.substringBefore(':')) {
+            null -> Unit
+            "memory" -> throw Complaint(NO_ROOM, reason)
+            "cpu" -> throw Complaint(WRONG_CPU, reason)
+            "cut" -> throw DeadModelException("Το αρχείο του μοντέλου ακοής δεν έχει κατέβει ολόκληρο.", Trial.End.Unreadable, reason)
+            "foreign" -> throw DeadModelException("Το μοντέλο ακοής είναι γραμμένο για άλλο πρόγραμμα ή άλλη έκδοση.", Trial.End.Foreign, reason)
+            else -> throw DeadModelException("Το μοντέλο ακοής δεν διαβάζεται.", Trial.End.Unreadable, reason)
         }
         loaded = file
         stamp = now
+        lightly = light
     }
 
     /**
@@ -178,7 +202,10 @@ class WhisperEngine @Inject constructor(
         val LEXICON = listOf("el-words.bin", "el-spoken.bin")
         const val SEPARATOR: Byte = 0x1F
 
-        /** In place of a language: what the model computes are no numbers. */
-        const val BROKEN = "!"
+        /** In place of a language, and the reason comes behind it. */
+        const val FAILED = "!"
+
+        const val WRONG_CPU = "Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται."
+        const val NO_ROOM = "Δεν φτάνει η μνήμη του κινητού για το μοντέλο ακοής. Κλείσε άλλες εφαρμογές και δοκίμασε ξανά, ή διάλεξε ένα μικρότερο."
     }
 }

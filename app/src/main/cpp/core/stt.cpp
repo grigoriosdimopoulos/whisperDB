@@ -183,13 +183,12 @@ int choose_threads(int wanted) {
 
 } // namespace
 
-bool SttEngine::load(const std::string & path) {
+bool SttEngine::load(const std::string & path, bool light, std::string & error) {
     std::lock_guard<std::mutex> lock(mutex_);
     unload_model_locked();
     if (CohereModel::recognises(path)) {
         auto model = std::make_unique<CohereModel>();
-        std::string error;
-        if (!model->load(path, choose_threads(0), error)) {
+        if (!model->load(path, choose_threads(0), light, error)) {
             MLOGE("speech model: %s", error.c_str());
             return false;
         }
@@ -200,6 +199,9 @@ bool SttEngine::load(const std::string & path) {
     whisper_context_params params = whisper_context_default_params();
     params.use_gpu = false;
     ctx_ = whisper_init_from_file_with_params(path.c_str(), params);
+    if (!ctx_) {
+        error = "unreadable: whisper.cpp does not take it";
+    }
     return ctx_ != nullptr;
 }
 
@@ -442,11 +444,12 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
         return result;
     }
     if (!ctx_ && !cohere_) {
+        result.problem = "unloaded: no model";
         return result;
     }
     WavReader wav;
     if (!wav.open(config.audio_path)) {
-        MLOGE("not a 16 kHz mono 16-bit WAV file");
+        result.problem = "sound: not a 16 kHz mono 16-bit WAV file";
         return result;
     }
     // First a look at all of it: where it will be cut, where the detector hears voices,
@@ -495,6 +498,11 @@ SttResult SttEngine::transcribe(const SttConfig & config, const SttSink & sink) 
     }
     if (cancel_ && !result.ok) {
         result.cancelled = true;
+    } else if (!result.ok) {
+        if (result.problem.empty()) {
+            result.problem = "sound: the recording cannot be read";
+        }
+        MLOGE("nothing was written: %s", result.problem.c_str());
     }
     return result;
 }
@@ -705,7 +713,7 @@ void SttEngine::transcribe_whisper_locked(const SttConfig & config, const SttSin
                 return;
             }
             if (code != 0) {
-                MLOGE("whisper_full failed: %d", code);
+                result.problem = "compute: whisper_full says " + std::to_string(code);
                 return;
             }
             if (result.language.empty()) {
@@ -845,9 +853,10 @@ void SttEngine::transcribe_cohere_locked(const SttConfig & config, const SttSink
                 if (cancel_) {
                     return false;
                 }
-                result.broken = !heard_it && cohere_->broken();
-                if (result.broken || (!heard_it && end - begin > kRate)) {
-                    MLOGE("could not work on the piece at %lld s", (long long) ((s.begin + begin) / kRate));
+                // A piece too short to listen to is no failure.
+                if (!heard_it && (!cohere_->problem().empty() || end - begin > kRate)) {
+                    result.problem = cohere_->problem().empty() ? "compute: nothing came of a piece" : cohere_->problem();
+                    result.problem += ", at " + std::to_string((s.begin + begin) / kRate) + " s";
                     return false;
                 }
                 heard.listened_ms += to_ms(end - begin);

@@ -27,26 +27,26 @@ data class Recommended(
     /** One of the Whisper family: the only ones that know languages like Albanian, Russian and Turkish. */
     val whisper: Boolean get() = kind == ModelKind.Speech && rank == WHISPER
 
-    /**
-     * Whether a file of this name is this model. A browser that has seen the name before adds a number to it,
-     * like " (1)" or "-1", and the app keeps no brackets in the names of its files.
-     */
-    private fun named(name: String): Boolean {
-        if (name == fileName) return true
-        val stem = fileName.substringBeforeLast('.')
-        val ending = fileName.substring(stem.length)
-        if (name.length <= fileName.length || !name.startsWith(stem) || !name.endsWith(ending)) return false
-        var added = name.substring(stem.length, name.length - ending.length)
-        // A browser that does not know what a .gguf is puts ".bin" behind it or in its place, and the app then adds ".gguf" once more.
-        if (ending == ".gguf") added = added.removeSuffix(".bin").removeSuffix(ending)
-        return added.isEmpty() || COPY.matches(added)
-    }
-
     companion object {
         private const val HF = "https://huggingface.co"
 
         /** What a browser puts behind the name of a file that it downloads once more, as the app would store it. */
         private val COPY = Regex("""[ ._-]?[(_]?\d{1,3}[)_]?""")
+
+        /**
+         * Whether a file of this [name] is the one that the page calls [fileName]. A browser that has seen the name before
+         * adds a number to it, like " (1)" or "-1", and the app keeps no brackets in the names of its files.
+         */
+        internal fun named(name: String, fileName: String): Boolean {
+            if (name == fileName) return true
+            val stem = fileName.substringBeforeLast('.')
+            val ending = fileName.substring(stem.length)
+            if (name.length <= fileName.length || !name.startsWith(stem) || !name.endsWith(ending)) return false
+            var added = name.substring(stem.length, name.length - ending.length)
+            // A browser that does not know what a .gguf is puts ".bin" behind it or in its place, and the app then adds ".gguf" once more.
+            if (ending == ".gguf") added = added.removeSuffix(".bin").removeSuffix(ending)
+            return added.isEmpty() || COPY.matches(added)
+        }
 
         /** The ranks of hearing: the large Cohere Transcribe, the small one, and Whisper. */
         const val LARGE = 1
@@ -94,11 +94,11 @@ data class Recommended(
         fun of(model: ModelFile): Recommended? = all.firstOrNull { it.kind == model.kind && it.fileName == model.name } ?: known(model.kind, model.name, model.sizeBytes)
 
         /** The suggestion that a file is which has just arrived, whatever a browser has made of its name. */
-        internal fun known(kind: ModelKind, name: String, bytes: Long): Recommended? = all.firstOrNull { it.kind == kind && it.bytes == bytes && it.named(name) }
+        internal fun known(kind: ModelKind, name: String, bytes: Long): Recommended? = all.firstOrNull { it.kind == kind && it.bytes == bytes && named(name, it.fileName) }
 
         /** The hearing model that wrote a text, from the name of its file alone: the file may be gone by now. */
         private fun hearing(name: String): Recommended? = all.firstOrNull { it.kind == ModelKind.Speech && it.fileName == name }
-            ?: all.firstOrNull { it.kind == ModelKind.Speech && it.named(name) }
+            ?: all.firstOrNull { it.kind == ModelKind.Speech && named(name, it.fileName) }
 
         /** What to call a model in front of people. */
         fun title(model: ModelFile): String = of(model)?.title ?: plain(model.name)

@@ -611,7 +611,7 @@ class HearingTest {
         val notes = EarNotes(context)
         val store = ModelStore(context, AppFiles(context), AppSettings(context), notes)
         val whisper = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN).putInt(0x67676d6c).putInt(51_866).array()
-        suspend fun bring(name: String, content: ByteArray) = store.add(Uri.fromFile(File(context.cacheDir, name).apply { writeBytes(content) }), null) {}
+        suspend fun bring(name: String, content: ByteArray) = store.add(Uri.fromFile(File(context.cacheDir, name).apply { writeBytes(content) }), null) {}.model
 
         for (name in listOf("a.bin", "b.bin", "c.bin")) bring(name, whisper)
         assertEquals("greek-nano.gguf", bring("greek.gguf", cohere()).name)
@@ -633,7 +633,7 @@ class HearingTest {
         val settings = AppSettings(context)
         val store = ModelStore(context, AppFiles(context), settings, EarNotes(context))
         val whisper = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN).putInt(0x67676d6c).putInt(51_866).array()
-        suspend fun bring(name: String) = store.add(Uri.fromFile(File(context.cacheDir, name).apply { writeBytes(whisper) }), null) {}
+        suspend fun bring(name: String) = store.add(Uri.fromFile(File(context.cacheDir, name).apply { writeBytes(whisper) }), null) {}.model
 
         val one = bring("one.bin")
         for (name in listOf(one.name, bring("two.bin").name, bring("three.bin").name)) settings.setCouncil(name, true)
@@ -650,7 +650,7 @@ class HearingTest {
         val notes = EarNotes(context)
         val store = ModelStore(context, AppFiles(context), AppSettings(context), notes)
         val whisper = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN).putInt(0x67676d6c).putInt(51_866).array()
-        suspend fun bring(name: String, content: ByteArray) = store.add(Uri.fromFile(File(context.cacheDir, name).apply { writeBytes(content) }), null) {}
+        suspend fun bring(name: String, content: ByteArray) = store.add(Uri.fromFile(File(context.cacheDir, name).apply { writeBytes(content) }), null) {}.model
 
         val old = bring("a.bin", whisper)
         bring("greek.gguf", cohere())

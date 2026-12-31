@@ -37,6 +37,8 @@ data class Settings(
     /** Spoken language: "" = recognise it, otherwise "el", "en", ... */
     val language: String = "",
     val whisperModel: String? = null,
+    /** The hearing model that the one in use only stands in for: the app has taken it out of use because it did not work here, and nobody has chosen one since. */
+    val displaced: String? = null,
     val chatModel: String? = null,
     val brain: BrainQuality = BrainQuality.Full,
     val haptics: Boolean = true,
@@ -67,7 +69,11 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
     suspend fun setContentEar(value: Boolean) = write { it[CONTENT_EAR] = value }
     suspend fun setCouncil(name: String, listens: Boolean) = write { it[COUNCIL] = it[COUNCIL].orEmpty().let { all -> if (listens) all + name else all - name } }
     suspend fun setJudge(value: Boolean) = write { it[JUDGE] = value }
-    suspend fun setWhisperModel(name: String?) = write { if (name == null) it.remove(WHISPER) else it[WHISPER] = name }
+    /** @param displaced see [Settings.displaced]; null when somebody has chosen it, or its place was empty */
+    suspend fun setWhisperModel(name: String?, displaced: String? = null) = write {
+        if (name == null) it.remove(WHISPER) else it[WHISPER] = name
+        if (displaced == null) it.remove(DISPLACED) else it[DISPLACED] = displaced
+    }
     suspend fun setChatModel(name: String?) = write { if (name == null) it.remove(CHAT) else it[CHAT] = name }
 
     /** Results of the speed test, one line per model. */
@@ -88,6 +94,7 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         onboarded = p[ONBOARDED] ?: false,
         language = p[LANGUAGE] ?: defaultLanguage(),
         whisperModel = p[WHISPER],
+        displaced = p[DISPLACED],
         chatModel = p[CHAT],
         brain = p[BRAIN]?.let { name -> BrainQuality.entries.find { it.name == name } } ?: BrainQuality.Full,
         haptics = p[HAPTICS] ?: true,
@@ -108,6 +115,7 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         val ONBOARDED = booleanPreferencesKey("onboarded")
         val LANGUAGE = stringPreferencesKey("language")
         val WHISPER = stringPreferencesKey("whisper_model")
+        val DISPLACED = stringPreferencesKey("displaced_model")
         val CHAT = stringPreferencesKey("chat_model")
         val BRAIN = stringPreferencesKey("brain")
         val HAPTICS = booleanPreferencesKey("haptics")

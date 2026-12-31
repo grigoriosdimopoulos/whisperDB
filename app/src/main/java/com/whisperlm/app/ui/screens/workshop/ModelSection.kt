@@ -56,6 +56,7 @@ import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.models.Recommended
+import com.whisperlm.app.ml.models.damaged
 import com.whisperlm.app.processing.Trying
 import com.whisperlm.app.ui.components.AxonProgress
 import com.whisperlm.app.ui.components.ButtonStyle
@@ -319,17 +320,34 @@ private fun Experience(model: ModelFile, note: EarNote, trying: Trying?, onTry: 
     note.pace?.let { Text(paceInWords(it), style = MaterialTheme.typography.bodySmall, color = Ink.Faint) }
     val running = trying?.takeIf { it.model == model.name }
     if (running != null) {
-        Text("Ακούει τρεις έτοιμες προτάσεις…", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = color)
+        val step = when (running.step) {
+            Trying.Step.File -> "Ελέγχω το αρχείο του, κομμάτι κομμάτι…"
+            Trying.Step.Listening -> "Ακούει τρεις έτοιμες προτάσεις…"
+            Trying.Step.OtherWay -> "Δεν τα κατάφερε. Ακούει ξανά, με άλλον τρόπο…"
+        }
+        Text(step, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = color)
         AxonProgress(running.fraction, Modifier.padding(top = 2.dp, bottom = 4.dp), color, 4.dp)
         return
     }
-    note.trial?.let { Text(trialInWords(it, model.sharp), style = MaterialTheme.typography.bodySmall, color = if (it.failed(model.sharp)) Ink.Coral else color) }
+    val trial = note.trial
+    val bad = trial != null && (trial.failed(model.sharp) || trial.hurt > 0)
+    if (trial != null) Text(trialInWords(trial, model.sharp), style = MaterialTheme.typography.bodySmall, color = if (bad) Ink.Coral else color)
     if (onTry == null && onJoin == null) return
     FlowRow(Modifier.padding(top = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (onJoin != null) {
             InkChip(if (joined) "Ακούει μαζί" else "Να ακούει μαζί", Modifier.semantics { toggleableState = ToggleableState(joined) }, selected = joined, icon = if (joined) Glyphs.Check else Glyphs.Link, accent = color, onClick = onJoin)
         }
-        if (onTry != null) InkChip(if (note.trial == null) "Δοκιμή" else "Δοκιμή ξανά", Modifier.alpha(if (waits) 0.45f else 1f), icon = Glyphs.Ear, accent = color, onClick = onTry)
+        if (onTry != null) InkChip(if (trial == null) "Δοκιμή" else "Δοκιμή ξανά", Modifier.alpha(if (waits) 0.45f else 1f), icon = Glyphs.Ear, accent = color, onClick = onTry)
+        // Whoever makes the app does not have this phone in their hands.
+        val details = note.details
+        if ((bad || note.troubled) && details != null) {
+            val context = LocalContext.current
+            val messages = LocalMessages.current
+            InkChip("Αντιγραφή στοιχείων", icon = Glyphs.Copy, accent = color) {
+                context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(model.name, details))
+                messages.show("Αντέγραψα τι έχει βρεθεί για αυτό. Δεν έχει μέσα τίποτα από τις συνομιλίες σου.", Glyphs.Copy)
+            }
+        }
     }
 }
 
@@ -341,20 +359,36 @@ internal fun paceInWords(seconds: Int): String = "Εδώ θέλει " + when {
     else -> Format.length(seconds * 1000L)
 } + " για κάθε λεπτό που ακούει"
 
-/** Whether a trial ended in a way that another copy of the file may mend: not when the phone is not enough for the model. */
-internal fun fetchAgain(trial: Trial?, sharp: Boolean): Boolean = trial != null && trial.failed(sharp) && !trial.tooMuch
+/** Whether another copy of the file may mend what a trial has shown: when it is damaged, or when nobody knows how it should be and nothing else is left to try. */
+internal fun fetchAgain(trial: Trial?, sharp: Boolean): Boolean =
+    trial != null && (trial.hurt > 0 || trial.pieces == 0 && trial.failed(sharp) && !trial.tooMuch && trial.end != Trial.End.Foreign && !trial.mayYetWork(sharp))
 
-/** What the app does with a model that is too much for the phone, and the way out of it. */
-private const val NOT_BEFORE_A_TRIAL = " Όσο υπάρχει άλλο μοντέλο ακοής, δεν του δίνω συνομιλία πριν περάσει τη δοκιμή («Δοκιμή ξανά»)."
-
-/** What came of a trial. Only a model that is known to be good at Greek is judged by it. */
-internal fun trialInWords(trial: Trial, sharp: Boolean): String = when (trial.end) {
-    Trial.End.Done -> "Στη δοκιμή έγραψε σωστά ${trial.right} από τις ${Trial.WORDS} λέξεις" +
-        if (trial.failed(sharp)) ". Δεν δουλεύει σωστά σε αυτό το κινητό: κατέβασε ξανά το αρχείο του, ή διάλεξε άλλο." else ""
-    Trial.End.Unreadable -> "Το αρχείο του δεν διαβάζεται, μάλλον δεν κατέβηκε ολόκληρο. Κατέβασέ το ξανά."
-    Trial.End.Broken -> "Σταμάτησε από σφάλμα. Κατέβασε ξανά το αρχείο του, ή διάλεξε άλλο."
-    Trial.End.Fatal -> "Όσο άκουγε, η εφαρμογή έκλεισε απότομα. Μάλλον δεν του φτάνει η μνήμη του κινητού: διάλεξε ένα μικρότερο.$NOT_BEFORE_A_TRIAL"
-    Trial.End.Slow -> "Η δοκιμή του κράτησε πάνω από πέντε λεπτά και τη σταμάτησα. Είναι πολύ αργό για αυτό το κινητό: διάλεξε άλλο.$NOT_BEFORE_A_TRIAL"
+/** What came of a trial, and what to do about it. Only a model that is known to be good at Greek is judged by it. */
+internal fun trialInWords(trial: Trial, sharp: Boolean): String {
+    val wrote = "Στη δοκιμή έγραψε σωστά ${trial.right} από τις ${Trial.WORDS} λέξεις"
+    val works = !trial.failed(sharp)
+    if (trial.hurt > 0) return (if (works) "$wrote, αλλά το αρχείο του " else "Το αρχείο του ") + damaged(trial.hurt, trial.pieces)
+    if (works) return if (trial.light == true) "$wrote. Ακούει με τρόπο που θέλει λίγη μνήμη, γιατί ο συνηθισμένος εδώ δεν δούλεψε." else wrote
+    val what = when (trial.end) {
+        Trial.End.Done -> "$wrote. Δεν δουλεύει σωστά σε αυτό το κινητό."
+        Trial.End.Unreadable -> if (trial.pieces > 0) "Δεν μπόρεσα να το ανοίξω σε αυτό το κινητό." else "Το αρχείο του δεν διαβάζεται."
+        Trial.End.Foreign -> "Το αρχείο του είναι γραμμένο για άλλο πρόγραμμα ή για άλλη έκδοση, και δεν το διαβάζω."
+        Trial.End.Broken -> "Σταμάτησε από σφάλμα."
+        Trial.End.Fatal -> "Όσο άκουγε, η εφαρμογή έκλεισε απότομα. Μάλλον δεν του φτάνει η μνήμη του κινητού."
+        Trial.End.Slow -> "Η δοκιμή του κράτησε πάνω από πέντε λεπτά και τη σταμάτησα. Είναι πολύ αργό για αυτό το κινητό."
+    }
+    val now = when {
+        trial.end == Trial.End.Foreign -> "Μην το κατεβάσεις ξανά, πάρε ένα από αυτά που προτείνω."
+        // What was too much for the phone in one way may do in the other.
+        trial.mayYetWork(sharp) && trial.tooMuch -> "Στην επόμενη δοκιμή θα ακούσει με τρόπο που θέλει πολύ λιγότερη μνήμη."
+        trial.mayYetWork(sharp) -> "Μην το κατεβάσεις ακόμα ξανά: στην επόμενη δοκιμή θα ελέγξω το αρχείο του" + if (sharp) ", και αν χρειαστεί θα ακούσει με δεύτερο τρόπο." else "."
+        trial.end == Trial.End.Fatal -> "Διάλεξε ένα μικρότερο."
+        trial.end == Trial.End.Slow -> "Διάλεξε άλλο."
+        // The file is not to blame, and nobody is to spend another gigabyte on it.
+        trial.pieces > 0 -> "Το αρχείο του είναι σωστό, μην το κατεβάσεις ξανά. Διάλεξε άλλο."
+        else -> "Κατέβασε ξανά το αρχείο του, ή διάλεξε άλλο."
+    }
+    return "$what $now" + if (trial.tooMuch) " Όσο υπάρχει άλλο μοντέλο ακοής, δεν του δίνω συνομιλία πριν περάσει τη δοκιμή («Δοκιμή ξανά»)." else ""
 }
 
 /** A cell that is awake or asleep. */
@@ -386,6 +420,9 @@ fun ImportCard(state: ModelImport?, cancel: () -> Unit, dismiss: () -> Unit) {
                         Text(shown.error, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
                     } else if (shown.arrived) {
                         Text("Αντιγράφηκε", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                        if (shown.mended > 0) {
+                            Text("Είχε ${Format.count(shown.mended, "χαλασμένο κομμάτι", "χαλασμένα κομμάτια")}. Το διόρθωσα από το προηγούμενο αρχείο σου.", style = MaterialTheme.typography.bodySmall, color = Ink.Teal)
+                        }
                         Text("Το αρχείο στις «Λήψεις» δεν χρειάζεται πια. Μπορείς να το σβήσεις για να ελευθερωθεί χώρος.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
                     } else {
                         Text("Αντιγράφω το μοντέλο… ${(shown.fraction * 100).toInt()}%", style = MaterialTheme.typography.titleSmall, color = Ink.Text)

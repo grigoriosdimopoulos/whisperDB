@@ -11,10 +11,12 @@ import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.memory.Mnemosyne
 import com.whisperlm.app.ml.llm.LlmEngine
 import com.whisperlm.app.ml.llm.LlmState
+import com.whisperlm.app.ml.models.ModelFile
 import com.whisperlm.app.processing.Processor
 import com.whisperlm.app.processing.RecordingController
 import com.whisperlm.app.processing.RecordingState
 import com.whisperlm.app.processing.Stage
+import com.whisperlm.app.processing.Tryout
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +45,7 @@ class RootModel @Inject constructor(
     mnemosyne: Mnemosyne,
     dialogues: DialogueRepository,
     llm: LlmEngine,
+    tryout: Tryout,
 ) : ViewModel() {
     /** Null until they have been read. */
     val preferences: StateFlow<Settings?> = settings.settings.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -64,6 +67,9 @@ class RootModel @Inject constructor(
 
     val saved: SharedFlow<Long> = controller.saved
     val understood: Flow<Dialogue> = processor.understood.mapNotNull { dialogues.observe(it).first() }
+
+    /** Hearing models that had failed and work now. */
+    val recovered: SharedFlow<ModelFile> = tryout.recovered
 
     /** Conversations that are open; they stay the same while a phone is folded or unfolded. */
     val open = OpenDialogues(viewModelScope)

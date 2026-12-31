@@ -9,6 +9,7 @@ import com.whisperlm.app.core.CrashGuard
 import com.whisperlm.app.core.CrashGuard.Work
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
@@ -23,8 +24,8 @@ class CrashGuardTest {
     /** Every start of the app has a new guard. */
     private val guard get() = CrashGuard(context)
 
-    private fun appEnds(reason: Int, process: String = context.packageName, importance: Int = ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
-        val info = ApplicationExitInfoBuilder.newBuilder().setProcessName(process).setReason(reason).setImportance(importance).setTimestamp(System.currentTimeMillis()).build()
+    private fun appEnds(reason: Int, process: String = context.packageName, importance: Int = ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND, why: String? = null) {
+        val info = ApplicationExitInfoBuilder.newBuilder().setProcessName(process).setReason(reason).setImportance(importance).setTimestamp(System.currentTimeMillis()).setDescription(why).build()
         shadowOf(context.getSystemService(ActivityManager::class.java)).addApplicationExitInfo(info)
     }
 
@@ -83,6 +84,23 @@ class CrashGuardTest {
                 appEnds(reason, importance = importance)
                 assertEquals("$reason $importance", "large.gguf", guard.diedOf(Work.Trying))
             }
+        }
+    }
+
+    /** Android 17 ends an app that asks for more memory than the phone allows to one, and has no number of its own for that at first. */
+    @Test fun overTheLimitForMemoryIsADeath() {
+        val limits = listOf(ApplicationExitInfo.REASON_OTHER to "MemoryLimiter:AnonSwap", 17 to null)
+        for ((reason, why) in limits) {
+            // A time of its own for each end, or the one before would count as well.
+            Thread.sleep(5)
+            guard.begin(Work.Trying, "large.gguf")
+            appEnds(ApplicationExitInfo.REASON_OTHER, why = "something else")
+            appEnds(reason, importance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED, why = why)
+            assertNull("In the background the limit is lower, and that says little about the work", guard.diedOf(Work.Trying))
+            guard.begin(Work.Trying, "large.gguf")
+            appEnds(reason, why = why)
+            assertEquals("large.gguf", guard.diedOf(Work.Trying))
+            assertTrue(guard.lastEnd(), guard.lastEnd().startsWith("reason $reason, ") && why.orEmpty() in guard.lastEnd())
         }
     }
 

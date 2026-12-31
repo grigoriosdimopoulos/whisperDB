@@ -121,8 +121,9 @@ static int count(const std::string & model, const std::string & text) {
 
 static int stt(const std::string & model, const std::string & vad, const std::string & audio, const std::string & lang) {
     SttEngine engine;
-    if (!engine.load(model)) {
-        std::fprintf(stderr, "load failed\n");
+    std::string error;
+    if (!engine.load(model, std::getenv("MNEME_LIGHT") != nullptr, error)) {
+        std::fprintf(stderr, "load failed: %s\n", error.c_str());
         return 1;
     }
     SttConfig config;
@@ -179,8 +180,8 @@ static int stt(const std::string & model, const std::string & vad, const std::st
                 h.listened_ms / 1000.0, h.total_ms / 1000.0, h.pieces, h.wordless, h.voice_ms / 1000.0,
                 h.silent_ms / 1000.0, h.quiet_db, h.voice_db, h.clear ? "clear" : "not clear",
                 h.drowned ? ", noise as loud as the voices" : "", h.twice ? ", listened twice" : "", h.words);
-    if (r.broken) {
-        std::printf("# broken: the model computes something that is no number\n");
+    if (!r.ok && !r.cancelled) {
+        std::printf("# nothing was written: %s\n", r.problem.c_str());
     }
     std::printf("# ok %d language %s segments %d progress %.2f %s, %.1f s\n", r.ok, r.language.c_str(), r.segments, last,
                 monotonic ? "monotonic" : "NOT MONOTONIC",
@@ -195,8 +196,9 @@ static int stop(const std::string & model, const std::string & vad, const std::s
     using Clock = std::chrono::steady_clock;
     const auto seconds = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
     SttEngine engine;
-    if (!engine.load(model)) {
-        std::fprintf(stderr, "load failed\n");
+    std::string error;
+    if (!engine.load(model, std::getenv("MNEME_LIGHT") != nullptr, error)) {
+        std::fprintf(stderr, "load failed: %s\n", error.c_str());
         return 1;
     }
     int failures = 0;
@@ -283,7 +285,7 @@ static int hear(const std::string & model, const std::string & audio, const std:
     CohereModel cohere;
     std::string error;
     auto t = Clock::now();
-    if (!CohereModel::recognises(model) || !cohere.load(model, std::getenv("MNEME_THREADS") ? std::atoi(std::getenv("MNEME_THREADS")) : 4, error)) {
+    if (!CohereModel::recognises(model) || !cohere.load(model, std::getenv("MNEME_THREADS") ? std::atoi(std::getenv("MNEME_THREADS")) : 4, std::getenv("MNEME_LIGHT") != nullptr, error)) {
         std::fprintf(stderr, "load failed: %s\n", error.c_str());
         return 1;
     }
@@ -353,7 +355,7 @@ static int try_settings(const std::string & model, const std::string & lang, int
     }
     CohereModel cohere;
     std::string error;
-    if (!cohere.load(model, std::getenv("MNEME_THREADS") ? std::atoi(std::getenv("MNEME_THREADS")) : 4, error)) {
+    if (!cohere.load(model, std::getenv("MNEME_THREADS") ? std::atoi(std::getenv("MNEME_THREADS")) : 4, std::getenv("MNEME_LIGHT") != nullptr, error)) {
         std::fprintf(stderr, "load failed: %s\n", error.c_str());
         return 1;
     }

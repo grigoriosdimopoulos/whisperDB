@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.whisperlm.app.core.audio.PlaybackState
 import com.whisperlm.app.core.settings.EarNote
@@ -241,7 +242,7 @@ class ScreensTest {
                 // One that was not asked at all, because it does not work here, is not said to have written nothing.
                 progress = Progress(Stage.Words, 0.35f, voices = 2, instead = "Cohere Transcribe 2", ear = "Cohere Transcribe 2 Nano")
                 rule.mainClock.advanceTimeBy(1_500)
-                says("Το Cohere Transcribe 2 δεν δουλεύει σε αυτό το κινητό. Την ακούει το Cohere Transcribe 2 Nano.")
+                says("Το Cohere Transcribe 2 δεν πέρασε τη δοκιμή σε αυτό το κινητό. Τη συνομιλία την ακούει το Cohere Transcribe 2 Nano.")
                 says("δεν έγραψε τίποτα", times = 0)
             },
         ) {
@@ -446,12 +447,46 @@ class ScreensTest {
     @Test fun workshopDamaged() = shot(
         "workshop-damaged",
         then = {
-            says("Το αρχείο του δεν διαβάζεται, μάλλον δεν κατέβηκε ολόκληρο. Κατέβασέ το ξανά.")
+            says("Το αρχείο του δεν διαβάζεται. Κατέβασε ξανά το αρχείο του, ή διάλεξε άλλο.")
             says("Cohere Transcribe 2 · 1,4\u00A0GB")
             says("Cohere Transcribe 2 Nano · 335", times = 0)
         },
     ) {
-        WorkshopContent(workshop.copy(models = both, notes = mapOf("cohere-transcribe-2.0-Q4_K_M.gguf" to EarNote(trial = Trial(end = Trial.End.Unreadable)))), withTrial, WorkshopActions())
+        WorkshopContent(workshop.copy(models = both, notes = mapOf("cohere-transcribe-2.0-Q4_K_M.gguf" to EarNote(trial = Trial(end = Trial.End.Unreadable, light = true)))), withTrial, WorkshopActions())
+    }
+
+    /** The app has found out which pieces are damaged. What it found can be copied, for whoever makes the app. */
+    @Test fun workshopDamagedPieces() {
+        val messages = Messages()
+        shot(
+            "workshop-damaged-pieces",
+            then = {
+                says("Το αρχείο του χάλασε στη λήψη: 3 από τα 84 κομμάτια του είναι λάθος.")
+                says("Cohere Transcribe 2 · 1,4\u00A0GB")
+                rule.onNodeWithText("Αντιγραφή στοιχείων").performSemanticsAction(SemanticsActions.OnClick)
+                assertEquals("Αντέγραψα τι έχει βρεθεί για αυτό. Δεν έχει μέσα τίποτα από τις συνομιλίες σου.", messages.current?.text)
+                val clipboard = ApplicationProvider.getApplicationContext<android.content.Context>().getSystemService(android.content.ClipboardManager::class.java)
+                assertEquals("everything about it", clipboard.primaryClip!!.getItemAt(0).text)
+            },
+        ) {
+            CompositionLocalProvider(LocalMessages provides messages) {
+                val note = EarNote(trial = Trial(3, 9, pieces = 84, hurt = 3), details = "everything about it")
+                WorkshopContent(workshop.copy(models = both, notes = mapOf("cohere-transcribe-2.0-Q4_K_M.gguf" to note)), withTrial, WorkshopActions())
+            }
+        }
+    }
+
+    /** The file is right: nobody is sent to fetch it again. */
+    @Test fun workshopRightFile() = shot(
+        "workshop-right-file",
+        then = {
+            says("Το αρχείο του είναι σωστό, μην το κατεβάσεις ξανά.")
+            says("Cohere Transcribe 2 · 1,4\u00A0GB", times = 0)
+            says("Δεν τα κατάφερε. Ακούει ξανά, με άλλον τρόπο…")
+        },
+    ) {
+        val notes = mapOf("cohere-transcribe-2.0-Q4_K_M.gguf" to EarNote(trial = Trial(3, 9, light = true, pieces = 84), details = "x"))
+        WorkshopContent(workshop.copy(models = both, notes = notes, trying = Trying("cohere-transcribe-2.0-nano-Q4_K_M.gguf", 0.3f, Trying.Step.OtherWay)), withTrial, WorkshopActions())
     }
 
     /** A language that only Whisper knows: it is the one that is offered first, and nothing is said about mistakes that were counted in Greek. */

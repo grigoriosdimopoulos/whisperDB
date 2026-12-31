@@ -51,6 +51,14 @@ enum class Ear {
 
 class WrongFileException(message: String) : Complaint(message)
 
+/**
+ * A model that has just come in.
+ *
+ * @param condition null for a file that the app does not know
+ * @param mended how many of its pieces were wrong, and right in the copy that was here before
+ */
+data class Arrival(val model: ModelFile, val condition: Condition? = null, val mended: Int = 0)
+
 /** The large models the person brings: copies them in, checks them, remembers which one is in use. */
 @Singleton
 class ModelStore @Inject constructor(
@@ -60,6 +68,12 @@ class ModelStore @Inject constructor(
     private val notes: EarNotes,
 ) {
     private val revision = MutableStateFlow(0)
+
+    /** How the files look that the app suggests, and two more of the same models. */
+    internal var prints: List<Fingerprint>
+        get() = known ?: Fingerprint.read(context.assets.open("pieces.txt").use { it.reader().readText() }).also { known = it }
+        set(value) { known = value }
+    private var known: List<Fingerprint>? = null
 
     val models: Flow<List<ModelFile>> = combine(revision, settings.settings) { _, s ->
         ModelKind.entries.flatMap { kind ->
@@ -74,10 +88,12 @@ class ModelStore @Inject constructor(
     suspend fun active(kind: ModelKind): File? = models.first().firstOrNull { it.kind == kind && it.active }?.file
 
     /**
-     * Copies a chosen file into the app and makes it the active model of its kind.
+     * Copies a chosen file into the app and makes it the active model of its kind. One that was damaged on its way to
+     * the phone takes the pieces that are wrong from an older copy, where they are right there. What is still wrong
+     * then does not come into use by itself, as long as there is another model.
      * Which kind it is, is read from the file itself and not from its name.
      */
-    suspend fun add(uri: Uri, expected: ModelKind?, onProgress: (Float) -> Unit): ModelFile = withContext(Dispatchers.IO) {
+    suspend fun add(uri: Uri, expected: ModelKind?, onProgress: (Float) -> Unit): Arrival = withContext(Dispatchers.IO) {
         val (given, size) = describe(uri)
         val head = ByteArray(HEAD)
         open(uri).use { input ->
@@ -105,7 +121,10 @@ class ModelStore @Inject constructor(
 
         val part = File(folder, given + PART)
         val target: File
+        var condition: Condition?
+        var mended = 0
         try {
+            val marks = Marks()
             open(uri).use { input ->
                 part.outputStream().use { output ->
                     val buffer = ByteArray(1 shl 20)
@@ -115,13 +134,32 @@ class ModelStore @Inject constructor(
                         val n = input.read(buffer)
                         if (n < 0) break
                         output.write(buffer, 0, n)
+                        marks.add(buffer, n)
                         copied += n
-                        if (size > 0) onProgress((copied.toFloat() / size).coerceAtMost(1f))
+                        if (size > 0) {
+                            onProgress((copied.toFloat() / size).coerceAtMost(1f))
+                            // The first piece tells which file it is, and that is enough to know that a part of it is missing.
+                            printOf(marks.first)?.let { refuseHalf(size, it.bytes) }
+                        }
                     }
                     if (size > 0 && copied != size) throw Complaint("Το αρχείο δεν αντιγράφηκε ολόκληρο. Δοκίμασε ξανά.")
+                    output.fd.sync()
                 }
             }
-            target = File(folder, nameFor(given, kind, isGguf(head), part.length()))
+            val found = marks.all()
+            val print = printOf(marks.first) ?: printOf(plainName(given, isGguf(head)), part.length())
+            print?.let { refuseHalf(part.length(), it.bytes) }
+            condition = print?.compare(found)
+            if (print != null && condition != null && condition.hurt.isNotEmpty()) {
+                val older = folder.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(PART) }
+                val wrong = condition.hurt.filterNot { piece ->
+                    currentCoroutineContext().ensureActive()
+                    older.any { print.mend(part, it, piece) }
+                }
+                mended = condition.hurt.size - wrong.size
+                condition = condition.copy(hurt = wrong)
+            }
+            target = File(folder, print?.name?.takeIf { condition != null } ?: nameFor(given, kind, isGguf(head), part.length()))
             val same = target.length() == part.length() // 0 when there was none
             target.delete()
             if (!part.renameTo(target)) throw Complaint("Το αρχείο δεν μπόρεσε να αποθηκευτεί.")
@@ -130,9 +168,45 @@ class ModelStore @Inject constructor(
         } finally {
             part.delete()
         }
-        activate(kind, target.name)
+        if (condition?.hurt.isNullOrEmpty() || active(kind) == null) activate(kind, target.name)
         revision.value++
-        ModelFile(kind, target, true, kind == ModelKind.Speech && isSharp(target))
+        Arrival(ModelFile(kind, target, active(kind) == target, kind == ModelKind.Speech && isSharp(target)), condition, mended)
+    }
+
+    /**
+     * Looks at every byte of a model that is here, which takes a second or two for a gigabyte. Null when nobody knows
+     * how they should be: the app knows only the files that it suggests.
+     */
+    suspend fun inspect(model: ModelFile, onProgress: (Float) -> Unit = {}): Condition? = withContext(Dispatchers.IO) {
+        val size = model.sizeBytes
+        val byName = printOf(model.name, size)
+        val marks = Marks()
+        model.file.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 20)
+            var read = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = input.read(buffer)
+                if (n < 0) break
+                marks.add(buffer, n)
+                read += n
+                if (byName == null && marks.first != null && printOf(marks.first) == null) return@withContext null
+                if (size > 0) onProgress((read.toFloat() / size).coerceAtMost(1f))
+            }
+        }
+        val found = marks.all()
+        (printOf(marks.first) ?: byName)?.compare(found)
+    }
+
+    /** The known file that begins like this. */
+    private fun printOf(first: Long?): Fingerprint? = first?.let { mark -> prints.firstOrNull { it.first == mark } }
+
+    /** The same for a file whose first piece is wrong, from what else is known about it. */
+    private fun printOf(name: String, bytes: Long): Fingerprint? = prints.firstOrNull { it.bytes == bytes && Recommended.named(name, it.name) }
+
+    private fun refuseHalf(bytes: Long, whole: Long) {
+        if (bytes >= whole) return
+        throw Complaint("Το αρχείο δεν έχει κατέβει ολόκληρο, μόνο το ${bytes * 100 / whole}% του. Αν η λήψη τρέχει ακόμα, περίμενε να τελειώσει. Αλλιώς κατέβασέ το ξανά.")
     }
 
     suspend fun activate(kind: ModelKind, name: String?) = when (kind) {
@@ -224,14 +298,16 @@ class ModelStore @Inject constructor(
          * gone, its name is all that is left to judge its texts by. One of the suggested models gets the name it has there.
          */
         internal fun nameFor(given: String, kind: ModelKind, gguf: Boolean, bytes: Long): String {
-            val name = when {
-                gguf -> if (given.endsWith(GGUF)) given else given + GGUF
-                given.endsWith(GGUF) -> given.removeSuffix(GGUF) + ".bin"
-                else -> given
-            }
+            val name = plainName(given, gguf)
             Recommended.known(kind, name, bytes)?.let { return it.fileName }
             val small = gguf && kind == ModelKind.Speech && bytes < Recommended.SMALL
             return if (small && "nano" !in name.lowercase()) name.removeSuffix(GGUF) + "-nano" + GGUF else name
+        }
+
+        private fun plainName(given: String, gguf: Boolean) = when {
+            gguf -> if (given.endsWith(GGUF)) given else given + GGUF
+            given.endsWith(GGUF) -> given.removeSuffix(GGUF) + ".bin"
+            else -> given
         }
 
         /**

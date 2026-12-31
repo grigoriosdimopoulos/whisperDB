@@ -63,7 +63,7 @@ internal class Relay(
                 continue
             } catch (e: DeadModelException) {
                 if (failure == null) failure = e
-                retire(ear, Trial(end = if (e.unreadable) Trial.End.Unreadable else Trial.End.Broken))
+                retire(ear, Trial(end = e.end))
                 inVain = ear
                 continue
             } catch (e: Exception) {
@@ -106,7 +106,7 @@ internal class Relay(
     private suspend fun failed(ear: ModelFile, before: Boolean): Trial? = trial(ear, before)?.takeIf { it.failed(ear.sharp) }
 
     private fun doesNotWork(ear: ModelFile) =
-        Complaint("Το ${Recommended.title(ear)} δεν δουλεύει σε αυτό το κινητό. Στο Εργαστήριον γράφω από κάτω του τι πήγε στραβά, και εκεί θα βρεις άλλο μοντέλο ακοής.")
+        Complaint("Το ${Recommended.title(ear)} δεν πέρασε τη δοκιμή σε αυτό το κινητό. Στο Εργαστήριον γράφω από κάτω του τι πήγε στραβά και τι μπορείς να κάνεις.")
 }
 
 /**

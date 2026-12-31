@@ -158,6 +158,15 @@ class Processor @Inject constructor(
                 wake()
             }
         }
+        // The one in use works now, and had not: that may have been what was wrong.
+        scope.launch {
+            tryout.recovered.collect { model ->
+                if (!model.active) return@collect
+                val another = dialogues.retryFailed()
+                _errors.update { it - another }
+                wake()
+            }
+        }
     }
 
     /**
@@ -320,16 +329,26 @@ class Processor @Inject constructor(
                     )
                     report(id, soFar)
                     listened += ear.name
-                    guard.begin(CrashGuard.Work.Hearing, ear.name)
-                    val transcript = try {
-                        whisper.transcribe(audio, language, names, listener, ear.file, doubts = judge || listeners > 1)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        throw if (gone(ear)) NoModelException(GONE) else e
-                    } finally {
-                        guard.end(CrashGuard.Work.Hearing)
+                    var heard: Transcript? = null
+                    while (heard == null) {
+                        try {
+                            heard = tryout.alone {
+                                guard.begin(CrashGuard.Work.Hearing, ear.name)
+                                whisper.transcribe(audio, language, names, listener, ear.file, doubts = judge || listeners > 1)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (gone(ear)) throw NoModelException(GONE)
+                            if (e !is Complaint || !tryout.brokeOff(ear, e)) throw e
+                            // From the start again, in its other way.
+                            soFar = soFar.copy(fraction = 0f, lines = emptyList())
+                            report(id, soFar)
+                        } finally {
+                            guard.end(CrashGuard.Work.Hearing)
+                        }
                     }
+                    val transcript = heard
                     // The silence of a file that is not there any more says nothing about the one that is.
                     if (transcript.segments.isEmpty() && gone(ear)) throw NoModelException(GONE)
                     transcript
@@ -367,12 +386,14 @@ class Processor @Inject constructor(
             val witnesses = company.mapIndexedNotNull { i, ear ->
                 soFar = Progress(Stage.Words, 0f, soFar.lines, soFar.voices, ear = soFar.ear, along = Recommended.title(ear), from = (i + 1) * share, until = (i + 2) * share)
                 report(id, soFar)
-                guard.begin(CrashGuard.Work.Hearing, ear.name)
                 try {
-                    val heard = whisper.transcribe(audio, language, names, object : WhisperEngine.Listener {
-                        override fun onProgress(fraction: Float) = moved(fraction)
-                        override fun onSegment(segment: TranscriptSegment) = Unit
-                    }, ear.file)
+                    val heard = tryout.alone {
+                        guard.begin(CrashGuard.Work.Hearing, ear.name)
+                        whisper.transcribe(audio, language, names, object : WhisperEngine.Listener {
+                            override fun onProgress(fraction: Float) = moved(fraction)
+                            override fun onSegment(segment: TranscriptSegment) = Unit
+                        }, ear.file)
+                    }
                     others += heard
                     Witness(heard.segments.flatMap { it.words }, if (ear.sharp) Council.SHARP_SAY else Council.WHISPER_SAY)
                 } catch (e: CancellationException) {
@@ -466,12 +487,15 @@ class Processor @Inject constructor(
 
     /**
      * The app has come to a bad end again and again while the hearing model of this [name] was at work: it is too
-     * much for the phone. False when it was not that, or when there is no other one to go on with.
+     * much for the phone. False when it was not that, or when there is nothing to go on with: neither another model, nor
+     * the light way for this one.
      */
     private suspend fun tooMuch(name: String?): Boolean {
         val ear = hearingModels().firstOrNull { it.name == name } ?: return false
+        suspend fun light() = notes.of(ear.name).trial?.goesLight(ear.sharp) == true
+        val before = light()
         tryout.retire(ear, Trial(end = Trial.End.Fatal))
-        return models.active(ModelKind.Speech) != ear.file
+        return models.active(ModelKind.Speech) != ear.file || !before && light()
     }
 
     private suspend fun hearingModels(): List<ModelFile> = models.models.first().filter { it.kind == ModelKind.Speech }

@@ -91,7 +91,7 @@ struct Heard {
 struct SttResult {
     bool ok = false;
     bool cancelled = false;
-    bool broken = false;  // not ok, and the model is to blame: see CohereModel::broken
+    std::string problem;  // why not, beginning with one word: sound, unloaded, or one of CohereModel::problem
     std::string language;
     int  segments = 0;
     Heard heard;
@@ -109,7 +109,8 @@ public:
     SttEngine(const SttEngine &) = delete;
     SttEngine & operator=(const SttEngine &) = delete;
 
-    bool load(const std::string & path);
+    // `light` and what `error` says: see CohereModel::load. Whisper has only one way.
+    bool load(const std::string & path, bool light, std::string & error);
     void unload();
     bool loaded();
     std::string description();

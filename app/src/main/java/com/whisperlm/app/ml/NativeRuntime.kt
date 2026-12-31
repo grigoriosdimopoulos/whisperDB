@@ -5,6 +5,7 @@ import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import com.whisperlm.app.core.files.AppFiles
+import com.whisperlm.app.core.memory
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -28,6 +29,14 @@ class NativeRuntime @Inject constructor(@ApplicationContext private val context:
     /** All cores, fast cores. */
     val cores: Pair<Int, Int> by lazy {
         if (available) nativeCpuCores().let { it[0] to it[1] } else Runtime.getRuntime().availableProcessors().let { it to it }
+    }
+
+    /** The phone in two lines, for whoever is to find out why something does not work on it. */
+    fun described(): String {
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        val (all, fast) = cores
+        return "Μνήμη $version, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
+            "RAM ${context.memory().totalMem shr 20} MB, $cpuFeatures, $all πυρήνες, $fast γρήγοροι"
     }
 
     /**
