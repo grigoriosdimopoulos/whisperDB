@@ -70,6 +70,15 @@ jobs:
           ./sound_test_watched > /dev/null
 
       # The unit tests need no native code.
+      # A repository that does not answer for a moment would otherwise end the whole build.
+      - name: Fetch the build tools
+        run: |
+          for i in 1 2 3; do
+            ./gradlew :app:help -q && exit 0
+            sleep $((20 * i))
+          done
+          exit 1
+
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest -x externalNativeBuildDebug --stacktrace
 
