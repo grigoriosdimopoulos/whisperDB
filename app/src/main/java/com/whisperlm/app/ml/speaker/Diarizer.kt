@@ -3,6 +3,7 @@ package com.whisperlm.app.ml.speaker
 import com.whisperlm.app.core.audio.SAMPLE_RATE
 import com.whisperlm.app.core.audio.WavFile
 import kotlin.coroutines.coroutineContext
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -86,6 +87,7 @@ class Diarizer(private val models: VoiceSense) {
             remember(Presence(VOICES, likely), from, until, sound, alone, mixed)
             onProgress(until.toFloat() / frames)
         }
+        settle(likely)
         return number(Presence(VOICES, likely), alone, mixed)
     }
 
@@ -113,6 +115,22 @@ class Diarizer(private val models: VoiceSense) {
             val any = (0 until last).filter { voice in active[it] }
             if (any.size >= MIN_FRAMES && alone[voice].frames < ENOUGH_FRAMES && any.size > clear.size) mixed[voice].add(models.embed(any.map { features[it] }), any.size)
         }
+    }
+
+    /**
+     * Of somebody who sits far from the phone the network is often not sure, although it knows whom it hears. But what
+     * is nobody's is not listened to. So where no voice is certain the likeliest one speaks, if that is at all likely.
+     * Only voices that are certain somewhere else count.
+     */
+    private fun settle(likely: ByteArray) {
+        val presence = Presence(VOICES, likely)
+        val known = (0 until VOICES).filter { turns(presence, it).isNotEmpty() }
+        if (known.isEmpty()) return
+        val likeliest = IntArray(presence.frames) { f ->
+            if (known.any { presence[it, f] > ACTIVE }) return@IntArray -1
+            known.maxBy { presence.mean(it, max(0, f - NEARBY), min(presence.frames, f + NEARBY + 1)) }.takeIf { presence[it, f] > LIKELY } ?: -1
+        }
+        for ((f, voice) in likeliest.withIndex()) if (voice >= 0) likely[f * VOICES + voice] = BARELY
     }
 
     /** Leaves out the numbers that nobody was given, and gives the others in the order in which the voices came. */
@@ -156,6 +174,14 @@ class Diarizer(private val models: VoiceSense) {
         const val AHEAD = 40 * SpeakerModels.FRAMES
 
         const val ACTIVE = 0.5f
+
+        /** Enough where nobody is [ACTIVE]. Who is likeliest is seen over a quarter of a second. */
+        const val LIKELY = 0.2f
+        const val NEARBY = 12
+
+        /** The least that is more than [ACTIVE]. */
+        const val BARELY = 128.toByte()
+
         const val MIN_FRAMES = 30
         const val ENOUGH_FRAMES = 100
         const val MAX_HOLE_MS = 300L

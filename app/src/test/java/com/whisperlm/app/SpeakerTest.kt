@@ -30,6 +30,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
@@ -154,6 +155,13 @@ class SpeakerTest {
         override fun embed(frames: List<FloatArray>): FloatArray {
             val loudest = (0 until Fbank.BANDS).maxBy { band -> frames.sumOf { it[band].toDouble() } }
             return FloatArray(512) { if (it == loudest) 1f else 0f }
+        }
+    }
+
+    /** Hears the same as [Pitch], but from the row [since] on it is no surer of anything than [sure]. */
+    private class Doubtful(private val since: Int, private val sure: Float, private val pitch: VoiceSense = Pitch()) : VoiceSense by pitch {
+        override fun listen(bands: FloatArray, memory: FloatArray) = pitch.listen(bands, memory).also {
+            for (i in since * VoiceMemory.VOICES until it.likely.size) it.likely[i] = min(it.likely[i], sure)
         }
     }
 
@@ -287,6 +295,24 @@ class SpeakerTest {
         } finally {
             file.delete()
         }
+    }
+
+    @Test fun whoeverIsHeardFaintlyKeepsTheirWords() {
+        fun turns(since: Int, sure: Float) = recording(listOf(300) to 5.0, listOf(1_500) to 4.0, listOf(300) to 3.0, listOf(1_500) to 4.0) {
+            runBlocking { Diarizer(Doubtful(since, sure)).diarize(it).turns }
+        }
+        val clear = turns(0, 1f)
+        assertEquals(listOf(0, 1, 0, 1), clear.map { it.speaker })
+        // For the last seven seconds the network knows who it is, but would not swear to it.
+        val faint = turns(900, 0.4f)
+        assertEquals(listOf(0, 1, 0, 1), faint.map { it.speaker })
+        for ((one, other) in clear.zip(faint)) {
+            assertEquals(one.startMs.toDouble(), other.startMs.toDouble(), 150.0)
+            assertEquals(one.endMs.toDouble(), other.endMs.toDouble(), 150.0)
+        }
+        // Hardly anything is nobody, and so is who has never been heard clearly.
+        assertEquals(listOf(0, 1), turns(900, 0.1f).map { it.speaker })
+        assertTrue(turns(0, 0.4f).isEmpty())
     }
 
     @Test fun recognisesPeopleOnlyWhenSure() {
