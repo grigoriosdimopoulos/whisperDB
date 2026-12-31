@@ -80,6 +80,7 @@ void LlmEngine::unload_locked() {
     }
     cache_.clear();
     foreign_.clear();
+    lexicon_.reset();
 }
 
 bool LlmEngine::loaded() {
@@ -154,6 +155,15 @@ bool LlmEngine::load(const LlmConfig & config, const std::function<bool(float)> 
     } catch (const std::exception & e) {
         MLOGW("the chat template of the model cannot be used: %s", e.what());
         templates_.reset();
+    }
+    lexicon_ = std::make_unique<Lexicon>();
+    for (const std::string & path : config.lexicon_paths) {
+        if (!lexicon_->add_file(path)) {
+            MLOGW("no dictionary: %s", path.c_str());
+        }
+    }
+    if (lexicon_->empty()) {
+        lexicon_.reset();
     }
     return true;
 }
@@ -468,6 +478,39 @@ std::vector<llama_logit_bias> LlmEngine::out_of_place_locked(const std::vector<C
     return out;
 }
 
+namespace {
+
+using Chain = std::unique_ptr<llama_sampler, void (*)(llama_sampler *)>;
+
+llama_token choose(llama_sampler * sampler, const std::vector<Candidate> & from) {
+    std::vector<llama_token_data> data;
+    for (const Candidate & c : from) {
+        data.push_back({c.token, c.logit, 0});
+    }
+    llama_token_data_array all{data.data(), data.size(), -1, true};
+    llama_sampler_apply(sampler, &all);
+    const llama_token token = all.data[std::max<int64_t>(0, all.selected)].id;
+    llama_sampler_accept(sampler, token);
+    return token;
+}
+
+} // namespace
+
+std::vector<Candidate> LlmEngine::likeliest_locked(llama_sampler * sampler) {
+    const float * logits = llama_get_logits_ith(ctx_, -1);
+    tokens_.resize((size_t) llama_vocab_n_tokens(llama_model_get_vocab(model_)));
+    for (size_t i = 0; i < tokens_.size(); ++i) {
+        tokens_[i] = {(llama_token) i, logits[i], 0};
+    }
+    llama_token_data_array all{tokens_.data(), tokens_.size(), -1, false};
+    llama_sampler_apply(sampler, &all);
+    std::vector<Candidate> out;
+    for (size_t i = 0; i < all.size; ++i) {
+        out.push_back({all.data[i].id, all.data[i].logit});
+    }
+    return out;
+}
+
 GenerateResult LlmEngine::generate(const std::vector<ChatMessage> & messages, const SamplingConfig & sampling,
                                    const GenerateSink & sink) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -497,27 +540,46 @@ GenerateResult LlmEngine::generate(const std::vector<ChatMessage> & messages, co
         return result;
     }
 
-    llama_sampler * sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    // First those that look at every token there is, and leave a few of them.
+    const Chain wish(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
     // A small model that knows many languages sometimes ends a Greek word in Thai, or goes on in Spanish.
     const auto foreign = out_of_place_locked(messages);
-    llama_sampler_chain_add(sampler, llama_sampler_init_logit_bias(llama_vocab_n_tokens(vocab), (int32_t) foreign.size(), foreign.data()));
+    llama_sampler_chain_add(wish.get(), llama_sampler_init_logit_bias(llama_vocab_n_tokens(vocab), (int32_t) foreign.size(), foreign.data()));
     if (sampling.repeat_penalty > 1.0f) {
-        llama_sampler_chain_add(sampler, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 96,
-                                                                      sampling.repeat_penalty, 0.0f, 0.0f));
+        llama_sampler_chain_add(wish.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 96,
+                                                                         sampling.repeat_penalty, 0.0f, 0.0f));
     } else {
         // Greek repeats its endings all the time, and a model that pays for every repetition makes up others.
         // Only whole phrases that come again and again cost something here, so that no answer goes round in circles.
-        llama_sampler_chain_add(sampler, llama_sampler_init_dry(vocab, 0.6f, 1.4f, 16, 256, nullptr, 0));
+        llama_sampler_chain_add(wish.get(), llama_sampler_init_dry(vocab, 0.6f, 1.4f, 16, 256, nullptr, 0));
     }
+    llama_sampler_chain_add(wish.get(), llama_sampler_init_top_k(sampling.top_k));
+    // Then those that choose one of the few.
+    const Chain choice(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
     if (sampling.temperature <= 0.0f) {
-        llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
+        llama_sampler_chain_add(choice.get(), llama_sampler_init_greedy());
     } else {
-        llama_sampler_chain_add(sampler, llama_sampler_init_top_k(sampling.top_k));
-        llama_sampler_chain_add(sampler, llama_sampler_init_top_p(sampling.top_p, 1));
-        llama_sampler_chain_add(sampler, llama_sampler_init_min_p(sampling.min_p, 1));
-        llama_sampler_chain_add(sampler, llama_sampler_init_temp(sampling.temperature));
+        llama_sampler_chain_add(choice.get(), llama_sampler_init_top_p(sampling.top_p, 1));
+        llama_sampler_chain_add(choice.get(), llama_sampler_init_min_p(sampling.min_p, 1));
+        llama_sampler_chain_add(choice.get(), llama_sampler_init_temp(sampling.temperature));
         const uint32_t seed = sampling.seed != 0 ? sampling.seed : std::random_device{}();
-        llama_sampler_chain_add(sampler, llama_sampler_init_dist(seed));
+        llama_sampler_chain_add(choice.get(), llama_sampler_init_dist(seed));
+    }
+
+    // In between, the words. Those of the conversation exist, however strange they look: somebody said them.
+    const auto piece = [&](llama_token token) {
+        return llama_vocab_is_eog(vocab, token) ? std::string("\n") : common_token_to_piece(vocab, token, true);
+    };
+    std::unique_ptr<Wording> wording;
+    if (lexicon_) {
+        std::vector<std::string> said = {"κ.λπ. π.μ. μ.μ. εκατ. δισ. λεπ. κος"};  // short forms that no dictionary has
+        for (const auto & m : messages) {
+            if (m.role != "assistant") {
+                said.push_back(m.content);
+            }
+        }
+        lexicon_->set_names(said);
+        wording = std::make_unique<Wording>(*lexicon_, piece, !llama_model_is_recurrent(model_) && !llama_model_is_hybrid(model_));
     }
 
     StreamFilter filter(rendered.stops);
@@ -529,14 +591,30 @@ GenerateResult LlmEngine::generate(const std::vector<ChatMessage> & messages, co
             result.reason = FinishReason::Cancelled;
             break;
         }
-        const llama_token token = llama_sampler_sample(sampler, ctx_, -1);
+        std::vector<Candidate> next = likeliest_locked(wish.get());
+        if (const int back = wording ? wording->weigh(next) : 0; back > 0) {
+            const std::vector<llama_token> left(cache_.begin(), cache_.end() - back);
+            trim_cache_locked(left.size());
+            int reused = 0;
+            if (cache_.size() != left.size() && sync_locked(left, nullptr, reused) != 0) {  // it had to forget everything
+                result.reason = cancel_ ? FinishReason::Cancelled : FinishReason::Error;
+                break;
+            }
+            result.output_tokens -= back;
+            llama_sampler_reset(wish.get());
+            for (size_t i = rendered.tokens.size(); i < cache_.size(); ++i) {
+                llama_sampler_accept(wish.get(), cache_[i]);
+            }
+        }
+        const llama_token token = choose(choice.get(), next);
         if (llama_vocab_is_eog(vocab, token)) {
             result.reason = FinishReason::Done;
             break;
         }
+        llama_sampler_accept(wish.get(), token);
         ++result.output_tokens;
 
-        const std::string text = filter.push(common_token_to_piece(vocab, token, true));
+        const std::string text = filter.push(wording ? wording->write(token) : piece(token));
         if (!text.empty() && sink.on_text && !sink.on_text(text)) {
             result.reason = FinishReason::Cancelled;
             break;
@@ -551,12 +629,11 @@ GenerateResult LlmEngine::generate(const std::vector<ChatMessage> & messages, co
             break;
         }
     }
-    const std::string rest = filter.flush();
+    const std::string rest = (wording ? filter.push(wording->rest()) : "") + filter.flush();
     if (!rest.empty() && sink.on_text) {
         sink.on_text(rest);
     }
     result.output_ms = ms_since(started);
-    llama_sampler_free(sampler);
     return result;
 }
 

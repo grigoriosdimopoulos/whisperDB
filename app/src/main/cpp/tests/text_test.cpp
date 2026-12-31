@@ -3,8 +3,11 @@
 #include "letters.h"
 #include "lexicon.h"
 #include "text.h"
+#include "wording.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -148,6 +151,114 @@ static void dictionary(const std::string & folder) {
     check(price_of(lexicon, {" κompγιούτερ"}) == 8, "but not two alphabets in one word");
 }
 
+// What a model that writes these pieces says: wish tells what it would like to go on with, and how much.
+struct Speaker {
+    std::vector<std::string> pieces;
+    std::function<std::vector<Candidate>(const std::string & text)> wish;
+    std::vector<std::string> shown;  // piece by piece, as somebody would read it
+    int undone = 0;
+
+    std::string say(const Lexicon & known, bool rewind = true) {
+        const auto piece = [&](int32_t token) { return token < 0 ? std::string("\n") : pieces[(size_t) token]; };
+        Wording wording(known, piece, rewind);
+        std::vector<int32_t> written;
+        shown.clear();
+        undone = 0;
+        for (int steps = 0; steps < 50; ++steps) {
+            std::string text;
+            for (const int32_t token : written) {
+                text += piece(token);
+            }
+            std::vector<Candidate> next = wish(text);
+            const int back = wording.weigh(next);
+            undone += back;
+            written.resize(written.size() - (size_t) back);
+            const Candidate best = *std::max_element(next.begin(), next.end(), [](const Candidate & a, const Candidate & b) { return a.logit < b.logit; });
+            if (best.token < 0) {
+                break;
+            }
+            written.push_back(best.token);
+            shown.push_back(wording.write(best.token));
+        }
+        shown.push_back(wording.rest());
+        std::string all;
+        for (const std::string & text : shown) {
+            all += text;
+        }
+        return all;
+    }
+};
+
+static void wording(const std::string & folder) {
+    Lexicon lexicon;
+    lexicon.add_file(folder + "/el-words.bin");
+    lexicon.add_file(folder + "/el-spoken.bin");
+    const auto after = [](const std::string & text, const char * end) {
+        const std::string e = end;
+        return text.size() >= e.size() && text.compare(text.size() - e.size(), e.size(), e) == 0;
+    };
+
+    Speaker bought;
+    bought.pieces = {"Έχουν", " πη", "στεί", " αγορ", "αστεί", "."};
+    bought.wish = [&](const std::string & t) -> std::vector<Candidate> {
+        if (t.empty()) return {{0, 9}};
+        if (after(t, "Έχουν")) return {{1, 5}, {3, 4}, {5, -9}};
+        if (after(t, " πη")) return {{2, 9}, {4, 0}, {5, -4}};
+        if (after(t, " αγορ")) return {{4, 9}, {2, 0}};
+        return {{after(t, ".") ? -1 : 5, 9}};
+    };
+    check(bought.say(lexicon) == "Έχουν αγοραστεί." && bought.undone == 1, "a word that cannot be ended is begun again");
+    check(std::find(bought.shown.begin(), bought.shown.end(), " πη") == bought.shown.end() &&
+          std::find(bought.shown.begin(), bought.shown.end(), " αγοραστεί.") != bought.shown.end(), "and nobody sees it before it is whole");
+    check(bought.say(lexicon, false) == "Έχουν πηστεί.", "what cannot be taken back stays");
+    check(bought.say(Lexicon()) == "Έχουν πηστεί.", "without a dictionary the model writes what it likes");
+    lexicon.set_names({"Τα έχουν πηστεί, λέει."});
+    check(bought.say(lexicon) == "Έχουν πηστεί." && bought.undone == 0, "a word that somebody said exists");
+    lexicon.set_names({});
+
+    Speaker warrant;
+    warrant.pieces = {" εγγυη", "ητική", "τική", "."};
+    warrant.wish = [&](const std::string & t) -> std::vector<Candidate> {
+        if (t.empty()) return {{0, 9}, {3, 0}};
+        if (after(t, " εγγυη")) return {{1, 5}, {2, 3}, {3, 0}};
+        return {{after(t, ".") ? -1 : 3, 9}};
+    };
+    check(warrant.say(lexicon) == " εγγυητική." && warrant.undone == 0, "a slip in the middle of a word is put right on the spot");
+
+    Speaker name;
+    name.pieces = {"Ο", " Ζορμπ", "αλίκος", " άνθρω", "πος", "."};
+    name.wish = [&](const std::string & t) -> std::vector<Candidate> {
+        if (t.empty()) return {{0, 9}};
+        if (after(t, "Ο")) return {{1, 9}, {3, 5}};
+        if (after(t, " Ζορμπ")) return {{2, 9}, {5, 0}};
+        if (after(t, " άνθρω")) return {{4, 9}};
+        return {{after(t, ".") ? -1 : 5, 9}};
+    };
+    check(name.say(lexicon) == "Ο Ζορμπαλίκος.", "a name that the model is sure of stays, whoever it is");
+
+    Speaker homer;
+    homer.pieces = {"Μῆ", "νιν", " ἄει", "δε", " θεά"};
+    homer.wish = [&](const std::string & t) -> std::vector<Candidate> {
+        const char * so_far[] = {"Μῆ", "νιν", " ἄει", "δε", " θεά"};
+        for (int i = 4; i >= 0; --i) {
+            if (after(t, so_far[i])) return {{i == 4 ? -1 : i + 1, 9}, {4, 2}};
+        }
+        return {{0, 9}, {4, 5}};
+    };
+    check(homer.say(lexicon) == "Μῆνιν ἄειδε θεά" && homer.undone == 0, "Homer is no spelling mistake");
+
+    Speaker halves;  // some models write a letter in two halves
+    halves.pieces = {" κα", "\xCE", "\xBB\xCE", "\xBF\xCF", "\x8D", " and", " on"};
+    halves.wish = [&](const std::string & t) -> std::vector<Candidate> {
+        for (int i = 6; i >= 0; --i) {
+            if (after(t, halves.pieces[(size_t) i].c_str())) return {{i == 6 ? -1 : i + 1, 9}, {0, 4}};
+        }
+        return {{0, 9}};
+    };
+    check(halves.say(lexicon) == " καλού and on" && halves.undone == 0, "a letter in two halves");
+    check(halves.shown.size() > 6 && halves.shown[5] == " καλού and" && halves.shown[6] == " on", "other languages are shown at once");
+}
+
 int main(int argc, char ** argv) {
     alphabets();
     streaming();
@@ -155,6 +266,7 @@ int main(int argc, char ** argv) {
     names();
     if (argc > 1) {
         dictionary(argv[1]);
+        wording(argv[1]);
     }
     std::printf(failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;

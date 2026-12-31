@@ -7,6 +7,7 @@
 
 using namespace mneme;
 using jni::to_bytes;
+using jni::to_list;
 using jni::to_string;
 
 namespace {
@@ -34,20 +35,6 @@ std::vector<Span> to_spans(JNIEnv * env, jlongArray array) {
     std::vector<Span> out;
     for (size_t i = 0; i + 1 < flat.size(); i += 2) {
         out.push_back({flat[i], flat[i + 1]});
-    }
-    return out;
-}
-
-// Lists of texts travel with the unit separator between them: it is never part of speech or of a path.
-std::vector<std::string> to_list(const std::string & text) {
-    std::vector<std::string> out;
-    size_t begin = 0;
-    while (begin < text.size()) {
-        const size_t end = std::min(text.find('\x1f', begin), text.size());
-        if (end > begin) {
-            out.push_back(text.substr(begin, end - begin));
-        }
-        begin = end + 1;
     }
     return out;
 }

@@ -85,7 +85,8 @@ set(MNEME_CORE
     core/mel.cpp
     core/sound.cpp
     core/stt.cpp
-    core/text.cpp)
+    core/text.cpp
+    core/wording.cpp)
 
 if (ANDROID)
     add_library(mneme SHARED ${MNEME_CORE} jni/llm_jni.cpp jni/stt_jni.cpp)
@@ -102,7 +103,7 @@ else ()
     target_link_libraries(mneme_core PUBLIC llama-common llama whisper ggml ${CMAKE_DL_LIBS})
     add_executable(mneme_cli tests/mneme_cli.cpp)
     target_link_libraries(mneme_cli PRIVATE mneme_core)
-    add_executable(text_test tests/text_test.cpp core/letters.cpp core/lexicon.cpp core/text.cpp)
+    add_executable(text_test tests/text_test.cpp core/letters.cpp core/lexicon.cpp core/text.cpp core/wording.cpp)
     target_include_directories(text_test PRIVATE core)
     add_executable(sound_test tests/sound_test.cpp core/sound.cpp)
     target_include_directories(sound_test PRIVATE core)

@@ -82,7 +82,7 @@ class TryoutTest {
     private fun tryout(importer: ModelImporter = ModelImporter(store, awake, scope)): Tryout {
         val runtime = NativeRuntime(context, files)
         val guard = CrashGuard(context)
-        val llm = LlmEngine(runtime, store, settings, GpuProbe(context), keepAlive, guard, awake)
+        val llm = LlmEngine(runtime, store, files, settings, GpuProbe(context), keepAlive, guard, awake)
         return Tryout(context, scope, WhisperEngine(runtime, store, files, notes), llm, importer, store, settings, notes, files, keepAlive, guard, runtime)
     }
 

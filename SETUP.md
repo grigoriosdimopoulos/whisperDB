@@ -148,7 +148,7 @@ scripts/fetch-deps.sh                     # llama.cpp, whisper.cpp και τα �
 | Φάκελος | Τι έχει |
 |---|---|
 | `app/src/main/cpp` | Η μηχανή: llama.cpp, whisper.cpp και το Cohere Transcribe 2 πάνω σε ένα κοινό ggml |
-| `app/src/main/assets/lexicon` | Οι ελληνικές λέξεις που υπάρχουν, από το `scripts/build-lexicon.py` |
+| `app/src/main/assets/lexicon` | Οι ελληνικές λέξεις που υπάρχουν, για την ακοή και για τον νου, από το `scripts/build-lexicon.py` |
 | `app/src/main/assets/voices` | Το δίκτυο που χωρίζει δύο φωνές, από το `scripts/build-separator.py` |
 | `app/src/main/assets/pieces.txt` | Πώς πρέπει να είναι κάθε κομμάτι των μοντέλων του πίνακα, από το `scripts/build-pieces.py` |
 | `app/src/main/java/…/ml` | Γλωσσικό μοντέλο, ομιλία, φωνές, δοκιμή GPU |

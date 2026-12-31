@@ -4,10 +4,12 @@ import android.os.SystemClock
 import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.CrashGuard
 import com.whisperlm.app.core.Wakefulness
+import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.core.settings.AppSettings
 import com.whisperlm.app.core.settings.GpuMode
 import com.whisperlm.app.ml.NativeRuntime
 import com.whisperlm.app.ml.gpu.GpuProbe
+import com.whisperlm.app.ml.joined
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.processing.KeepAlive
@@ -107,6 +109,7 @@ data class LlmStats(
 class LlmEngine @Inject constructor(
     private val runtime: NativeRuntime,
     private val store: ModelStore,
+    private val files: AppFiles,
     private val settings: AppSettings,
     private val gpu: GpuProbe,
     private val keepAlive: KeepAlive,
@@ -382,8 +385,10 @@ class LlmEngine @Inject constructor(
     private suspend fun load(file: File, tuning: Tuning?, gpu: Boolean): Boolean {
         _state.value = LlmState.Waking(0f)
         if (gpu) settings.setGpuInUse(file.name)
+        // Without room for the word list it still answers, only with a made-up word now and then.
+        val words = runCatching { files.lexicon() }.getOrDefault(emptyList())
         val error = LlamaNative.nativeLoad(
-            file.path.toByteArray(), CONTEXT_SIZE, tuning?.threads ?: 0, tuning?.threadsBatch ?: 0, gpu,
+            file.path.toByteArray(), CONTEXT_SIZE, tuning?.threads ?: 0, tuning?.threadsBatch ?: 0, gpu, words.joined(),
             object : LlamaNative.LoadListener {
                 override fun onProgress(fraction: Float): Boolean {
                     _state.value = LlmState.Waking(fraction)

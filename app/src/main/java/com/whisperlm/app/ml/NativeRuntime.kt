@@ -61,3 +61,8 @@ class NativeRuntime @Inject constructor(@ApplicationContext private val context:
         @JvmStatic external fun nativeCpuCores(): IntArray
     }
 }
+
+/** Stands between several texts that go over to C++ as one: it is never part of speech or of a path. */
+internal const val SEPARATOR: Byte = 0x1F
+
+internal fun List<String>.joined(): ByteArray = joinToString(Char(SEPARATOR.toInt()).toString()).toByteArray()

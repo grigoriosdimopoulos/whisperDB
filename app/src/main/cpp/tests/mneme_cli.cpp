@@ -41,6 +41,9 @@ static int chat(const std::string & model, int threads) {
     config.model_path = model;
     config.threads = threads;
     config.threads_batch = threads;
+    if (const char * folder = std::getenv("MNEME_LEXICON")) {
+        config.lexicon_paths = {std::string(folder) + "/el-words.bin", std::string(folder) + "/el-spoken.bin"};
+    }
     std::string error;
     if (!engine.load(config, nullptr, error)) {
         std::fprintf(stderr, "load failed: %s\n", error.c_str());

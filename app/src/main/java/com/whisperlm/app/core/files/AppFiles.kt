@@ -48,6 +48,9 @@ class AppFiles @Inject constructor(@ApplicationContext private val context: Cont
         return target
     }
 
+    /** The Greek words that exist, for whoever writes some: the ears and the mind. */
+    fun lexicon(): List<String> = LEXICON.map { bundled("lexicon", it).path }
+
     /** Stores a small upright copy of a photo and returns its path. */
     suspend fun importPhoto(uri: Uri): String = withContext(Dispatchers.IO) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -93,5 +96,6 @@ class AppFiles @Inject constructor(@ApplicationContext private val context: Cont
 
     private companion object {
         const val PHOTO_SIZE = 512
+        val LEXICON = listOf("el-words.bin", "el-spoken.bin")
     }
 }

@@ -10,7 +10,9 @@
 #include <vector>
 
 #include "ggml.h"
+#include "lexicon.h"
 #include "llama.h"
+#include "wording.h"
 
 struct common_chat_templates;
 
@@ -27,6 +29,7 @@ struct LlmConfig {
     int  threads = 0;        // while writing the answer; 0 = choose
     int  threads_batch = 0;  // while reading the prompt; 0 = choose
     bool gpu = false;
+    std::vector<std::string> lexicon_paths;  // the words that exist; without them it writes what it likes
 };
 
 struct SamplingConfig {
@@ -129,6 +132,8 @@ private:
     // The tokens that have no place in an answer, because they are written in an alphabet that nobody has used here,
     // and those that have little: Latin ones where the question is Greek.
     std::vector<llama_logit_bias> out_of_place_locked(const std::vector<ChatMessage> & messages);
+    // What the model would write next, after the samplers that look at every token there is.
+    std::vector<Candidate> likeliest_locked(llama_sampler * sampler);
 
     std::mutex mutex_;
     std::atomic<bool> cancel_{false};
@@ -141,6 +146,8 @@ private:
     ggml_threadpool_t pool_batch_ = nullptr;
     std::vector<llama_token> cache_;  // what the KV cache holds right now
     std::vector<std::pair<llama_token, int>> foreign_;  // the tokens with letters that are not Greek, and which alphabet they are from
+    std::vector<llama_token_data> tokens_;              // every token there is, and how much the model wants it
+    std::unique_ptr<Lexicon> lexicon_;
     LlmConfig config_;
     int threads_ = 0;
     int threads_batch_ = 0;

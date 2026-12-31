@@ -12,7 +12,7 @@ internal object LlamaNative {
     }
 
     @JvmStatic external fun nativeLoad(
-        path: ByteArray, contextSize: Int, threads: Int, threadsBatch: Int, gpu: Boolean, listener: LoadListener?,
+        path: ByteArray, contextSize: Int, threads: Int, threadsBatch: Int, gpu: Boolean, lexicon: ByteArray, listener: LoadListener?,
     ): ByteArray?
 
     @JvmStatic external fun nativeUnload()

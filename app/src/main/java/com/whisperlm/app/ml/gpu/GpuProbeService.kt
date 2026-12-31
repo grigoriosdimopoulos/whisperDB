@@ -68,7 +68,7 @@ class GpuProbeService : Service() {
     }
 
     private fun load(model: String, threads: Int, threadsBatch: Int, gpu: Boolean) =
-        LlamaNative.nativeLoad(model.toByteArray(), 1024, threads, threadsBatch, gpu, null) == null
+        LlamaNative.nativeLoad(model.toByteArray(), 1024, threads, threadsBatch, gpu, ByteArray(0), null) == null
 
     /** A task with only one right answer, so that rounding differences cannot change it. */
     private fun count(): String {

@@ -7,6 +7,8 @@ import com.whisperlm.app.core.settings.EarNotes
 import com.whisperlm.app.domain.Heard
 import com.whisperlm.app.domain.Trial
 import com.whisperlm.app.ml.NativeRuntime
+import com.whisperlm.app.ml.SEPARATOR
+import com.whisperlm.app.ml.joined
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import java.io.File
@@ -84,7 +86,7 @@ class WhisperEngine @Inject constructor(
             val clock = WorkClock()
             val detected = WhisperNative.nativeTranscribe(
                 audio.path.toByteArray(), files.bundled("models", VAD).path.toByteArray(),
-                LEXICON.map { files.bundled("lexicon", it).path }.joined(), language.toByteArray(), names.joined(), pieces, doubts, ticket,
+                files.lexicon().joined(), language.toByteArray(), names.joined(), pieces, doubts, ticket,
                 object : WhisperNative.Listener {
                     override fun onProgress(fraction: Float) {
                         clock.pause()
@@ -184,8 +186,6 @@ class WhisperEngine @Inject constructor(
         }
     }
 
-    private fun List<String>.joined(): ByteArray = joinToString(Char(SEPARATOR.toInt()).toString()).toByteArray()
-
     /** Splits at U+001F before decoding: the bytes of one letter may never be separated. */
     private fun split(bytes: ByteArray): List<String> {
         val out = ArrayList<String>()
@@ -201,8 +201,6 @@ class WhisperEngine @Inject constructor(
 
     private companion object {
         const val VAD = "silero-vad.bin"
-        val LEXICON = listOf("el-words.bin", "el-spoken.bin")
-        const val SEPARATOR: Byte = 0x1F
 
         /** In place of a language, and the reason comes behind it. */
         const val FAILED = "!"
