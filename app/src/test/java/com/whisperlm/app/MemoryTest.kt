@@ -5,13 +5,13 @@ import com.whisperlm.app.memory.MemoryLine
 import com.whisperlm.app.memory.PromptBuilder
 import com.whisperlm.app.memory.Recall
 import com.whisperlm.app.memory.TimeExpressions
+import com.whisperlm.app.memory.Wish
 import com.whisperlm.app.domain.ChatMessage
 import com.whisperlm.app.domain.ChatRole
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,7 +41,7 @@ class MemoryTest {
     )
     private val recall = Recall(MemoryIndex(lines), lines, mapOf(1L to "Μαρία", 2L to "Γρηγόρης", 3L to "Γιώργος Παππάς"))
 
-    private fun first(question: String, previous: String? = null) = recall.recall(question, previous, today = today).excerpts.firstOrNull()?.dialogueId
+    private fun first(question: String, previous: String? = null) = recall.recall(question, listOfNotNull(previous), today = today).excerpts.firstOrNull()?.dialogueId
 
     @Test fun findsTheRightConversation() {
         assertEquals(1L, first("Πότε έχει ραντεβού με τον γιατρό η Μαρία;"))
@@ -69,13 +69,13 @@ class MemoryTest {
 
     @Test fun smallTalkSearchesNothing() {
         val result = recall.recall("Γεια σου, τι κάνεις;", today = today)
-        assertFalse(result.searched)
+        assertEquals(Wish.Chat, result.wish)
         assertTrue(result.excerpts.isEmpty())
     }
 
     @Test fun unknownSubjectsFindNothing() {
         val result = recall.recall("Τι είπαμε για τους ελέφαντες;", today = today)
-        assertTrue(result.searched)
+        assertEquals(Wish.Answer, result.wish)
         assertTrue(result.excerpts.isEmpty())
     }
 
@@ -107,7 +107,7 @@ class MemoryTest {
         assertEquals(listOf("πρώτη", "απάντηση", "δεύτερη", "απάντηση 2"), history.map { it.content })
         assertEquals(listOf("user", "assistant", "user", "assistant"), history.map { it.role })
         val excerpts = recall.recall("Τι είπε ο γιατρός;", today = today).excerpts
-        val text = prompt.question("Τι είπε ο γιατρός;", excerpts, true).content
-        assertTrue(text, "Μαρία: Ο γιατρός μού είπε" in text && text.endsWith("Ερώτηση: Τι είπε ο γιατρός;") && "5 Μαΐου 2026" in text)
+        val text = prompt.answer("Τι είπε ο γιατρός;", excerpts).content
+        assertTrue(text, "Μαρία: Ο γιατρός μού είπε" in text && "\nΕρώτηση: Τι είπε ο γιατρός;\n" in text && "5 Μαΐου 2026" in text)
     }
 }

@@ -60,14 +60,12 @@ class MemoryIndex(lines: List<MemoryLine>) {
         averageLength = if (passages.isEmpty()) 1f else maxOf(1f, lengths.average().toFloat())
     }
 
-    val isEmpty: Boolean get() = passages.isEmpty()
-
-    /** Scores every passage that shares a word with [terms]. */
-    fun search(terms: Collection<String>, accept: (Passage) -> Boolean = { true }): List<Hit> {
+    /** Scores every passage that shares a word with [terms], or one that means the same. Those in [exactly], like the names of people, stand only for themselves. */
+    fun search(terms: Collection<String>, exactly: Collection<String> = emptyList(), accept: (Passage) -> Boolean = { true }): List<Hit> {
         val scores = HashMap<Int, Double>()
         val matched = HashMap<Int, Int>()
         for (term in terms.toSet()) {
-            val list = postings[term] ?: similar(term) ?: continue
+            val list = (if (term in exactly) postings[term] ?: similar(term) else where(term)) ?: continue
             val idf = ln(1.0 + (passages.size - list.size + 0.5) / (list.size + 0.5))
             for (p in list) {
                 if (!accept(passages[p.passage])) continue
@@ -83,14 +81,24 @@ class MemoryIndex(lines: List<MemoryLine>) {
         }.sortedByDescending { it.score }
     }
 
+    /** Where a word was said, or another one that means the same. */
+    private fun where(term: String): List<Posting>? {
+        val same = SameThing.meantBy(term).flatMap { postings[it].orEmpty() }
+        val own = postings[term] ?: if (same.isEmpty()) similar(term) else null
+        return if (same.isEmpty()) own else join(own.orEmpty() + same.map { Posting(it.passage, it.weight * 0.8f) })
+    }
+
     /** For a word that never occurs: the words that start alike (compounds, mishearings). */
     private fun similar(term: String): List<Posting>? {
         if (term.length < 5) return null
-        val prefix = term.take(maxOf(4, term.length - 2))
+        val prefix = term.take(maxOf(5, term.length - 2))
         val found = postings.entries.filter { it.key.startsWith(prefix) }.flatMap { it.value }
         if (found.isEmpty()) return null
-        return found.groupBy { it.passage }.map { (passage, list) -> Posting(passage, list.sumOf { it.weight.toDouble() }.toFloat() * 0.6f) }
+        return join(found.map { Posting(it.passage, it.weight * 0.6f) })
     }
+
+    private fun join(found: List<Posting>): List<Posting> =
+        found.groupBy { it.passage }.map { (passage, list) -> Posting(passage, list.sumOf { it.weight.toDouble() }.toFloat()) }
 
     companion object {
         private const val K1 = 1.2f

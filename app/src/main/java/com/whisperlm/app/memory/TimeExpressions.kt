@@ -41,7 +41,7 @@ object TimeExpressions {
                 return Found(Days(first, first.with(TemporalAdjusters.lastDayOfMonth())), used(i, end))
             }
 
-            if (key in TODAY) return Found(Days(today, today), used(i, i))
+            if (key in TODAY || key in DAY && keys.getOrNull(i - 1) in OF) return Found(Days(today, today), used(i, i))
             if (key in YESTERDAY) return Found(Days(today.minusDays(1), today.minusDays(1)), used(i, i))
             if (key in BEFORE_YESTERDAY) return Found(Days(today.minusDays(2), today.minusDays(2)), used(i, i))
 
@@ -89,9 +89,12 @@ object TimeExpressions {
 
     private fun keys(vararg words: String): Set<String> = words.mapTo(HashSet(), Phonetics::sound)
 
-    private val TODAY = keys("σήμερα", "simera", "today", "απόψε")
-    private val YESTERDAY = keys("χθες", "χτες", "xthes", "xtes", "yesterday", "ψες")
-    private val BEFORE_YESTERDAY = keys("προχθές", "προχτές", "proxthes", "proxtes")
+    private val TODAY = keys("σήμερα", "simera", "today", "απόψε", "σημερινή", "σημερινής", "σημερινό", "σημερινές", "αποψινή", "αποψινής")
+    private val YESTERDAY = keys("χθες", "χτες", "xthes", "xtes", "yesterday", "ψες", "χθεσινή", "χθεσινής", "χθεσινό", "χθεσινές", "χτεσινή", "χτεσινής", "χτεσινό", "χτεσινές")
+    private val BEFORE_YESTERDAY = keys("προχθές", "προχτές", "proxthes", "proxtes", "προχθεσινή", "προχθεσινής", "προχτεσινή", "προχτεσινής")
+    /** «Η σύνοψη της ημέρας». */
+    private val DAY = keys("ημέρας", "μέρας", "day")
+    private val OF = keys("της", "the")
     private val LAST = keys("περασμένη", "περασμένο", "προηγούμενη", "προηγούμενο", "τελευταία", "τελευταίο", "last", "perasmeni", "perasmeno", "proigoumeni")
     private val WEEK = keys("εβδομάδα", "βδομάδα", "εβδομάδες", "βδομάδες", "week", "weeks", "evdomada", "vdomada")
     private val MONTH = keys("μήνα", "μήνας", "μήνες", "month", "months", "mina")

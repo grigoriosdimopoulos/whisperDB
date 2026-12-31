@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ggml.h"
@@ -125,6 +126,9 @@ private:
     int  sync_locked(const std::vector<llama_token> & tokens, const std::function<bool(int, int)> & on_prompt, int & reused);
     int  decode_locked(const llama_token * tokens, int n, bool logits_last, bool logits_all = false);
     void trim_cache_locked(size_t keep);
+    // The tokens that have no place in an answer, because they are written in an alphabet that nobody has used here,
+    // and those that have little: Latin ones where the question is Greek.
+    std::vector<llama_logit_bias> out_of_place_locked(const std::vector<ChatMessage> & messages);
 
     std::mutex mutex_;
     std::atomic<bool> cancel_{false};
@@ -136,6 +140,7 @@ private:
     ggml_threadpool_t pool_ = nullptr;
     ggml_threadpool_t pool_batch_ = nullptr;
     std::vector<llama_token> cache_;  // what the KV cache holds right now
+    std::vector<std::pair<llama_token, int>> foreign_;  // the tokens with letters that are not Greek, and which alphabet they are from
     LlmConfig config_;
     int threads_ = 0;
     int threads_batch_ = 0;

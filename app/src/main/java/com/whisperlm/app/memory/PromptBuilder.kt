@@ -1,5 +1,6 @@
 package com.whisperlm.app.memory
 
+import com.whisperlm.app.core.text.Numbers
 import com.whisperlm.app.domain.ChatMessage
 import com.whisperlm.app.domain.ChatRole
 import com.whisperlm.app.ml.llm.LlmMessage
@@ -8,10 +9,16 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Puts together what the model reads. The system message never changes between
  * questions, so the model keeps it in memory and only reads what is new.
+ *
+ * What to do stands at the very end, after the conversations: a small model
+ * forgets what it was told at the beginning. And only a question that can go
+ * unanswered comes with the words for that. Told that it may say «Δεν το θυμάμαι»,
+ * a small model says so to «τι είπαμε σήμερα;» as well.
  */
 class PromptBuilder(private val userName: String?, private val today: LocalDate = LocalDate.now()) {
 
@@ -20,34 +27,70 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
         buildString {
             append("Είσαι η Μνημοσύνη, η μνήμη ")
             append(if (userName.isNullOrBlank()) "του χρήστη" else "του ανθρώπου που λέγεται $userName")
-            append(". Απαντάς σε ερωτήσεις για συνομιλίες που έχουν ηχογραφηθεί.\n")
-            append("Κανόνες:\n")
-            append("- Χρησιμοποίησε μόνο όσα γράφουν τα αποσπάσματα. Μην επινοείς τίποτα.\n")
-            append("- Αν η απάντηση δεν υπάρχει στα αποσπάσματα, πες: «Δεν το θυμάμαι από τις συνομιλίες μας».\n")
-            append("- Απάντησε κατευθείαν και σύντομα, με μία έως τρεις προτάσεις, στη γλώσσα της ερώτησης.\n")
-            append("- Μην αντιγράφεις ολόκληρα τα αποσπάσματα.\n")
+            append(". Ξέρεις όσα ειπώθηκαν σε συνομιλίες του που ηχογραφήθηκαν, και απαντάς σε ερωτήσεις για αυτές.\n")
+            append("- Γράψε απλά, σωστά και σύντομα, στη γλώσσα της ερώτησης.\n")
+            append("- Μην επινοείς ονόματα, αριθμούς ή γεγονότα.\n")
+            append("- Τα λόγια γράφτηκαν αυτόματα από ήχο. Αν μια λέξη δεν ταιριάζει, βρες το νόημα από τις υπόλοιπες.\n")
             append("Σήμερα είναι ").append(DAY.format(today)).append('.')
         },
     )
 
+    /** For what has nothing to do with the memory. Whoever is told to be the memory of somebody else knows no recipes. */
+    private val helper = LlmMessage(
+        LlmMessage.SYSTEM,
+        "Είσαι η Μνημοσύνη, μια βοηθός που ξέρει πολλά και γράφει απλά, σωστά και σύντομα ελληνικά. Βοηθάς πρόθυμα σε ό,τι σου ζητάνε.\nΣήμερα είναι ${DAY.format(today)}.",
+    )
+
+    /** The lines as the model reads them. The same ones are measured again and again, until it is clear how many fit. */
+    private val written = ConcurrentHashMap<String, String>()
+
+    /** A question about something that was said. The [excerpts] are already cut down to what fits. */
+    fun answer(question: String, excerpts: List<Excerpt>) = user {
+        append("Αποσπάσματα από τις συνομιλίες:\n\n")
+        excerpts.forEach { append(excerpt(it)).append('\n') }
+        append("Ερώτηση: ").append(question.trim())
+        append("\nΑπάντησε μόνο από τα αποσπάσματα, κατευθείαν, με μία έως τρεις προτάσεις. Αν δεν λένε τίποτα για αυτό, γράψε μόνο: «").append(IGNORANCE).append(".»")
+    }
+
+    /** A question about several conversations at once: a day, a person, or everything that was said lately. */
+    fun overview(question: String, excerpts: List<Excerpt>) = user {
+        append("Συνομιλίες, από την πιο παλιά ως την πιο πρόσφατη:\n\n")
+        excerpts.forEach { append(excerpt(it)).append('\n') }
+        append("Ερώτηση: ").append(question.trim())
+        append("\nΑπάντησε με δικά σου λόγια, χωρίς να αντιγράφεις τους διαλόγους. Για κάθε συνομιλία γράψε μία γραμμή που αρχίζει με «- » και λέει σε μία ή δύο προτάσεις τι συζητήθηκε και τι αποφασίστηκε.")
+    }
+
+    /** What a conversation was about that is short enough to be read, or passages from its whole length. */
+    fun summary(question: String, excerpts: List<Excerpt>) = user {
+        append(if (excerpts.size > 1) "Αποσπάσματα από μια συνομιλία, με τη σειρά:\n\n" else "Μια συνομιλία:\n\n")
+        excerpts.forEach { append(excerpt(it)).append('\n') }
+        append(question.trim()).append('\n').append(HOW_TO_SUM_UP)
+    }
+
+    /** One [part] of a conversation that is too long to be read at once, in so many [points]. */
+    fun part(part: Excerpt, number: Int, of: Int, points: Int) = user {
+        append("Το μέρος ").append(number).append(" από τα ").append(of).append(" μιας μεγάλης συνομιλίας:\n\n").append(excerpt(part))
+        append("\nΓράψε τα πιο σημαντικά από αυτό το μέρος, το πολύ ").append(NUMBERS[points] ?: points.toString())
+        append(" σύντομες γραμμές που αρχίζουν με «- »: τι συζήτησαν, τι αποφάσισαν, ποιος θα κάνει τι, και τα ποσά, τις ώρες και τις ημερομηνίες που ειπώθηκαν.")
+    }
+
     /**
-     * @param excerpts already cut down to what fits
-     * @param searched false when the question is not about any conversation
+     * Nothing was found. That may be because it was never said, or because it is something that everybody knows. The [helper]
+     * can tell which: the memory of somebody would only say that it does not remember the capital of Italy.
      */
-    fun question(question: String, excerpts: List<Excerpt>, searched: Boolean): LlmMessage = LlmMessage(
-        LlmMessage.USER,
-        buildString {
-            if (excerpts.isNotEmpty()) {
-                append("Αποσπάσματα από τις συνομιλίες:\n\n")
-                excerpts.forEach { append(excerpt(it)).append('\n') }
-                append("Ερώτηση: ").append(question.trim())
-            } else if (searched) {
-                append("Δεν βρέθηκε κανένα απόσπασμα για αυτή την ερώτηση.\n\nΕρώτηση: ").append(question.trim())
-            } else {
-                append(question.trim())
-            }
+    fun nothing(question: String): List<LlmMessage> = listOf(
+        helper,
+        user {
+            append(question.trim())
+            append("\n(Αν ρωτάω για τη δική μου ζωή ή για κάτι που μόνο εγώ και οι δικοί μου ξέρουμε, γράψε μόνο: «").append(IGNORANCE).append(".»)")
         },
     )
+
+    /** Something that can be done without the memory. */
+    fun help(question: String): List<LlmMessage> = listOf(helper, chat(question))
+
+    /** «Γεια σου»: nothing to look for. */
+    fun chat(question: String) = user { append(question.trim()) }
 
     fun excerpt(excerpt: Excerpt): String = buildString {
         append("«").append(excerpt.title).append("», ").append(date(excerpt.recordedAt)).append(":\n")
@@ -60,7 +103,7 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
             } else {
                 append(' ')
             }
-            append(line.text)
+            append(written.getOrPut(line.text) { Numbers.inDigits(line.text) })
         }
         append('\n')
     }
@@ -87,6 +130,8 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
         return clean
     }
 
+    private inline fun user(write: StringBuilder.() -> Unit) = LlmMessage(LlmMessage.USER, buildString(write))
+
     private fun date(epochMs: Long): String {
         val time = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault())
         val day = time.toLocalDate()
@@ -98,9 +143,39 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
         return prefix + DAY.format(day) + TIME.format(time)
     }
 
-    private companion object {
-        val GREEK: Locale = Locale.forLanguageTag("el")
-        val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", GREEK)
-        val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern(" 'στις' HH:mm", GREEK)
+    companion object {
+        /** What the model is to write when it has found no answer. */
+        const val IGNORANCE = "Δεν το θυμάμαι από τις συνομιλίες μας"
+
+        /** The same in the words that models choose themselves: «Δεν αναφέρεται πότε θα πάμε». «Δεν έχει γκαράζ» is an answer. */
+        private val IGNORANT = Regex(
+            "\\P{L}*(δεν (το |σε |τη |τον )?(θυμάμαι|αναφέρ|γνωρίζ|ξέρω |προκύπτ|διευκρινίζ|βρήκα|βρίσκω|γίνεται (καμία )?αναφορά|λένε τίποτα|λέει τίποτα|" +
+                "(υπάρχ(ει|ουν)|έχω|δίνονται|δίνεται) (\\p{L}+ )?(πληροφορ|αναφορ|στοιχεί|πρόσβαση))|(στα |τα |από τα )αποσπάσματα (\\p{L}+ ){0,4}?δεν )",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** Longer than this it says more than that. */
+        private const val SHORT = 160
+
+        fun admitsIgnorance(text: String) = text.length < SHORT && IGNORANT.matchesAt(text, 0)
+
+        /** Whether an answer that is still being written may become one like that. */
+        fun mayAdmitIgnorance(text: String): Boolean = text.length < SHORT && IGNORANT.toPattern().matcher(text).let { it.lookingAt() || it.hitEnd() }
+
+        /** An answer that had to end in the middle of the last point of a list, without that. */
+        fun withoutHalfALine(text: String): String {
+            val last = text.trimEnd().substringAfterLast('\n').trimStart()
+            val inAList = last.startsWith("- ") || last.startsWith("* ") || last.startsWith("• ")
+            return if (inAList && '\n' in text.trimEnd() && last.last() !in ".;!") text.trimEnd().substringBeforeLast('\n').trimEnd() else text
+        }
+
+        private val NUMBERS = mapOf(2 to "δύο", 3 to "τρεις", 4 to "τέσσερις", 5 to "πέντε")
+
+        private const val HOW_TO_SUM_UP = "Ξεκίνα με μία πρόταση που λέει τι συζήτησαν. Μετά γράψε τα πιο σημαντικά, το πολύ έξι, το καθένα σε δική του γραμμή που αρχίζει με «- »: " +
+            "τι αποφάσισαν, τι θα κάνει ο καθένας, και τα ποσά, τις ώρες και τις ημερομηνίες που ειπώθηκαν. Άφησε έξω τα ασήμαντα."
+
+        private val GREEK: Locale = Locale.forLanguageTag("el")
+        private val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", GREEK)
+        private val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern(" 'στις' HH:mm", GREEK)
     }
 }

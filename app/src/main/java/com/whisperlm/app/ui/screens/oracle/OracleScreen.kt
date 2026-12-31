@@ -365,10 +365,6 @@ private fun Answer(text: String, live: Boolean, thinking: Thinking?, sources: Li
     val clipboard = LocalClipboard.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        AnimatedVisibility(
-            thinking != null && text.isBlank(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically(),
-        ) { if (thinking != null) ThinkingCard(thinking) }
-
         if (text.isNotBlank()) {
             Glass(Modifier.fillMaxWidth(), shape = RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp)) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp).animateContentSize(spring(0.9f, 500f))) {
@@ -377,6 +373,11 @@ private fun Answer(text: String, live: Boolean, thinking: Thinking?, sources: Li
                 }
             }
         }
+        // Until the first word, and again between the parts of a long conversation.
+        AnimatedVisibility(
+            thinking != null && (text.isBlank() || thinking.phase == Thinking.Phase.Reading), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically(),
+        ) { if (thinking != null) ThinkingCard(thinking) }
+
         if (sources.isNotEmpty() && text.isNotBlank()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 sources.distinctBy { it.dialogueId to it.startMs }.take(3).forEach { source ->
@@ -428,7 +429,11 @@ private fun ThinkingCard(thinking: Thinking) {
                                 Thinking.Phase.Searching -> "Ψάχνω στις αναμνήσεις"
                                 Thinking.Phase.Waking -> "Ξυπνάω τον νου"
                                 Thinking.Phase.Tuning -> "Μετράω τις δυνάμεις του κινητού"
-                                Thinking.Phase.Reading -> if (thinking.sources.isEmpty()) "Σκέφτομαι την ερώτηση" else "Διαβάζω όσα ειπώθηκαν"
+                                Thinking.Phase.Reading -> when {
+                                    thinking.parts > 1 -> "Διαβάζω το μέρος ${thinking.part} από τα ${thinking.parts}"
+                                    thinking.sources.isEmpty() -> "Σκέφτομαι την ερώτηση"
+                                    else -> "Διαβάζω όσα ειπώθηκαν"
+                                }
                                 Thinking.Phase.Speaking -> "Βρίσκω τα λόγια"
                             },
                             style = MaterialTheme.typography.titleSmall, color = Ink.Text,

@@ -19,9 +19,9 @@ class Search(private val lines: List<MemoryLine>) {
         // Exactly these letters, also in the middle of a word that is not finished yet.
         for (i in lines.indices.reversed()) if (key in plain[i]) quotes.putIfAbsent(lines[i].dialogueId, lines[i])
 
-        // Then the same words in another form.
+        // Then the same words in another form, and no others: whoever types a word looks for that word.
         val terms = MemoryIndex.terms(typed).toSet()
-        for (hit in index.search(terms)) {
+        for (hit in index.search(terms, exactly = terms)) {
             if (quotes.size >= 60) break
             val best = hit.passage.lines.maxBy { line -> MemoryIndex.terms(line.text).count { it in terms } }
             quotes.putIfAbsent(hit.passage.dialogueId, best)

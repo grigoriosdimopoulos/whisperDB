@@ -1,5 +1,6 @@
 package com.whisperlm.app
 
+import com.whisperlm.app.core.text.Numbers
 import com.whisperlm.app.core.text.Phonetics
 import com.whisperlm.app.core.text.StopWords
 import com.whisperlm.app.ml.llm.ThinkFilter
@@ -48,6 +49,26 @@ class TextTest {
     @Test fun stopWordsAreFoundWithoutAccents() {
         for (word in listOf("τι", "Τί", "ειναι", "Είναι", "στον", "για", "the", "what")) assertTrue(word, word in StopWords)
         for (word in listOf("γιατρός", "αυτοκίνητο", "Μαρία", "δουλειά", "money")) assertFalse(word, word in StopWords)
+    }
+
+    @Test fun numbersAreWrittenInDigits() {
+        for ((said, written) in listOf(
+            "Εγώ θα τους άλλαζα. Διακόσια ενενήντα ευρώ, όλα μαζί με την εργασία." to "Εγώ θα τους άλλαζα. 290 ευρώ, όλα μαζί με την εργασία.",
+            "Μέχρι τις δεκαπέντε Ιανουαρίου το αργότερο" to "Μέχρι τις 15 Ιανουαρίου το αργότερο",
+            "τέσσερις χιλιάδες διακόσια, το πολύ" to "4200, το πολύ",
+            "Άσε το στα τέσσερις διακόσια." to "Άσε το στα 4200.",
+            "χίλια λίτρα, χίλιες πεντακόσιες, δώδεκα χιλιάδες τριακόσια είκοσι ένα" to "1000 λίτρα, 1500, 12.321",
+            "τρία εκατομμύρια διακόσιες χιλιάδες" to "3.200.000",
+            "το δύο χιλιάδες είκοσι έξι" to "το 2026",
+            "εκατόν σαράντα ευρώ τον μήνα, το τριάντα τοις εκατό" to "140 ευρώ τον μήνα, το 30%",
+            "είκοσι, τρία και σαράντα πέντε" to "20, 3 και 45",
+            "έντεκα διαμερίσματα από τα δεκαέξι" to "11 διαμερίσματα από τα 16",
+            "να φέρει τρεις τέσσερις, σε δέκα δεκαπέντε λεπτά" to "να φέρει 3-4, σε 10-15 λεπτά",
+            "έξι εννιά επτά δύο" to "6 9 7 2",
+            "στις έξι είκοσι" to "στις 6 20",
+            "ΕΊΚΟΣΙ ΤΡΊΑ" to "23",
+        )) assertEquals(written, Numbers.inDigits(said))
+        for (same in listOf("Ένα παιδί, μία φορά κι έναν καιρό", "χίλια δυο πράγματα", "Στις 8 Ιανουαρίου, 11:30", "εννιάμισι με δέκατο όροφο", "Hello, twenty two", "")) assertEquals(same, Numbers.inDigits(same))
     }
 
     @Test fun thinkingIsHiddenEvenWhenTheMarkersArriveInPieces() {

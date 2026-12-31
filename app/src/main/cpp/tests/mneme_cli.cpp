@@ -57,8 +57,18 @@ static int chat(const std::string & model, int threads) {
     if (const char * n = std::getenv("MNEME_MAX_TOKENS")) {
         sampling.max_tokens = std::atoi(n);
     }
+    if (const char * t = std::getenv("MNEME_TEMPERATURE")) {
+        sampling.temperature = (float) std::atof(t);
+    }
+    if (const char * p = std::getenv("MNEME_REPEAT_PENALTY")) {
+        sampling.repeat_penalty = (float) std::atof(p);
+    }
     const char * cancel_after = std::getenv("MNEME_CANCEL_AFTER");
     while (std::getline(std::cin, line)) {
+        if (line == "===") {  // a new conversation
+            messages.clear();
+            continue;
+        }
         if (line != "---") {
             const size_t tab = line.find('\t');
             if (tab == std::string::npos) {

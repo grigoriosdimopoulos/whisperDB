@@ -2,14 +2,17 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <random>
+#include <set>
 
 #include "backends.h"
 #include "chat.h"
 #include "common.h"
 #include "ggml-backend.h"
+#include "letters.h"
 #include "log.h"
 #include "text.h"
 
@@ -76,6 +79,7 @@ void LlmEngine::unload_locked() {
         model_ = nullptr;
     }
     cache_.clear();
+    foreign_.clear();
 }
 
 bool LlmEngine::loaded() {
@@ -419,6 +423,51 @@ bool LlmEngine::warm_up(const std::vector<ChatMessage> & messages) {
     return sync_locked(a, nullptr, reused) == 0;
 }
 
+std::vector<llama_logit_bias> LlmEngine::out_of_place_locked(const std::vector<ChatMessage> & messages) {
+    const llama_vocab * vocab = llama_model_get_vocab(model_);
+    if (foreign_.empty()) {
+        for (llama_token t = 0; t < llama_vocab_n_tokens(vocab); ++t) {
+            if (llama_vocab_is_eog(vocab, t) || llama_vocab_is_control(vocab, t)) {
+                continue;
+            }
+            const std::string piece = common_token_to_piece(vocab, t, false);
+            int found = 0;
+            for (size_t i = 0; i < piece.size();) {
+                found = std::max(found, alphabet(utf8_next(piece, i)));
+            }
+            if (found > GREEK) {
+                foreign_.emplace_back(t, found);
+            }
+        }
+    }
+    std::set<int> used = {LATIN};
+    int letters = 0;
+    int latin   = 0;
+    for (const auto & m : messages) {
+        letters = latin = 0;  // of the last one, in the end: that is where the question is
+        for (size_t i = 0; i < m.content.size();) {
+            const int a = alphabet(utf8_next(m.content, i));
+            used.insert(a);
+            letters += a > 0;
+            latin   += a == LATIN;
+        }
+    }
+    // Only where a Greek word is almost as likely does this change anything: names, and what is always written like this, remain.
+    const bool greek = latin * 20 < letters;
+    std::vector<llama_logit_bias> out;
+    if (!messages.empty() && letters < 600 && wants_another_language(messages.back().content)) {
+        return out;
+    }
+    for (const auto & [token, from] : foreign_) {
+        if (used.count(from) == 0) {
+            out.push_back({token, -INFINITY});
+        } else if (from == LATIN && greek) {
+            out.push_back({token, -2.5f});
+        }
+    }
+    return out;
+}
+
 GenerateResult LlmEngine::generate(const std::vector<ChatMessage> & messages, const SamplingConfig & sampling,
                                    const GenerateSink & sink) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -449,9 +498,16 @@ GenerateResult LlmEngine::generate(const std::vector<ChatMessage> & messages, co
     }
 
     llama_sampler * sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    // A small model that knows many languages sometimes ends a Greek word in Thai, or goes on in Spanish.
+    const auto foreign = out_of_place_locked(messages);
+    llama_sampler_chain_add(sampler, llama_sampler_init_logit_bias(llama_vocab_n_tokens(vocab), (int32_t) foreign.size(), foreign.data()));
     if (sampling.repeat_penalty > 1.0f) {
         llama_sampler_chain_add(sampler, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 96,
                                                                       sampling.repeat_penalty, 0.0f, 0.0f));
+    } else {
+        // Greek repeats its endings all the time, and a model that pays for every repetition makes up others.
+        // Only whole phrases that come again and again cost something here, so that no answer goes round in circles.
+        llama_sampler_chain_add(sampler, llama_sampler_init_dry(vocab, 0.6f, 1.4f, 16, 256, nullptr, 0));
     }
     if (sampling.temperature <= 0.0f) {
         llama_sampler_chain_add(sampler, llama_sampler_init_greedy());

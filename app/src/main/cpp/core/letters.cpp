@@ -172,4 +172,46 @@ Letter letter_of(char32_t c) {
     return out;
 }
 
+int alphabet(char32_t c) {
+    if (!is_letter(c)) {
+        return 0;
+    }
+    if (c < 0x80) {
+        return LATIN;
+    }
+    if ((c >= 0x370 && c < 0x400) || (c >= 0x1F00 && c < 0x2000)) {
+        return GREEK;
+    }
+    if (c < 0x370) {
+        return 3;
+    }
+    if (c >= 0x2C00 && c < 0xAC00) {
+        return 4;  // Chinese and Japanese are written with several of these blocks at once
+    }
+    if (c >= 0xAC00 && c < 0xD800) {
+        return 5;  // Korean
+    }
+    return c < 0x530 ? 6 : 16 + (int) (c >> 8);  // Cyrillic, and then one block for every other alphabet
+}
+
+bool wants_another_language(const std::string & text) {
+    for (const char * word : {"ετάφρ", "έφρασ", "εταφρ", "εφρασ", "ranslat"}) {
+        if (text.find(word) != std::string::npos) {
+            return true;
+        }
+    }
+    // «στα ρωσικά», «στα κινέζικα»
+    const std::string in = "στα ";
+    for (size_t at = text.find(in); at != std::string::npos; at = text.find(in, at + 1)) {
+        const size_t from = at + in.size();
+        const std::string word = text.substr(from, text.find_first_of(" ,.;?!:\n", from) - from);
+        for (const std::string ending : {"ικά", "ικα"}) {
+            if (word.size() > ending.size() && word.compare(word.size() - ending.size(), ending.size(), ending) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace mneme

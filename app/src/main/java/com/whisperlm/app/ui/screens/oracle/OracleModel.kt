@@ -88,7 +88,7 @@ class OracleModel @Inject constructor(
         /** Questions that really have an answer in what is stored. */
         fun suggest(ready: List<Dialogue>, people: List<Person>, today: LocalDate = LocalDate.now()): List<String> {
             if (ready.isEmpty()) return emptyList()
-            val out = ArrayList<String>()
+            val out = arrayListOf("Κάνε μου σύνοψη της τελευταίας συνομιλίας")
             val days = ready.map { Format.dayKey(it.recordedAt) }.toSet()
             if (today.toEpochDay() in days) out += "Τι είπαμε σήμερα;"
             if (today.toEpochDay() - 1 in days) out += "Τι είπαμε χθες;"

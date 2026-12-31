@@ -1,5 +1,6 @@
 // Tests of everything that reads and writes letters. Exit code 0 = all passed.
 //   text_test [folder of the dictionaries]
+#include "letters.h"
 #include "lexicon.h"
 #include "text.h"
 
@@ -14,6 +15,25 @@ static int failures = 0;
 static void check(bool ok, const char * what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     failures += ok ? 0 : 1;
+}
+
+static void alphabets() {
+    const auto of = [](const char * text) {
+        size_t i = 0;
+        return alphabet(utf8_next(text, i));
+    };
+    check(of("ή") == GREEK && of("ΐ") == GREEK && of("ὦ") == GREEK && of("Σ") == GREEK, "Greek of all times");
+    check(of("w") == LATIN && of("Q") == LATIN, "plain Latin");
+    check(of("7") == 0 && of("«") == 0 && of("€") == 0 && of("🧠") == 0 && of("·") == 0, "signs and pictures belong to no alphabet");
+    check(of("เ") > LATIN && of("ж") > LATIN && of("ì") > LATIN && of("漢") > LATIN && of("ع") > LATIN, "other letters");
+    check(of("ж") == of("ђ") && of("漢") == of("の") && of("각") == of("힣"), "letters that are written together have the same number");
+    check(of("เ") != of("ж") && of("漢") != of("각") && of("é") != of("ж"), "and others have not");
+    for (const char * wish : {"Μετάφρασε στα αγγλικά: καλημέρα", "μετεφρασε το", "Πώς λένε ευχαριστώ στα ρωσικά;", "γράψε το στα κινεζικα", "Translate this"}) {
+        check(wants_another_language(wish), wish);
+    }
+    for (const char * wish : {"Γράψε μου ένα ποίημα για τη θάλασσα", "Τι είπαμε στα γενέθλια;", "στα ψιλά", "", "στα "}) {
+        check(!wants_another_language(wish), wish);
+    }
 }
 
 static void streaming() {
@@ -129,6 +149,7 @@ static void dictionary(const std::string & folder) {
 }
 
 int main(int argc, char ** argv) {
+    alphabets();
     streaming();
     letters();
     names();

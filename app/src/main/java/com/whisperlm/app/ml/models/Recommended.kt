@@ -76,12 +76,16 @@ data class Recommended(
                 "$HF/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", errors = 37, rank = WHISPER, first = false,
             ),
             Recommended(
-                ModelKind.Chat, "Gemma 3 · 1B", 720_425_600, "Ο πιο γρήγορος νους που ξέρει καλά ελληνικά. Ξεκίνα από αυτόν.",
-                "$HF/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf",
+                ModelKind.Chat, "Gemma 4 · E4B", 4_215_695_776, "Ο πιο έξυπνος: κάνει τα λιγότερα λάθη και γράφει τα πιο σωστά ελληνικά. Θέλει περίπου διπλάσιο χρόνο από το E2B, και κινητό με 12 GB μνήμη ή περισσότερη.",
+                "$HF/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/main/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
             ),
             Recommended(
-                ModelKind.Chat, "Gemma 4 · E2B", 2_620_370_976, "Πιο έξυπνος και ακριβής, γράφει πιο αργά. Θέλει κινητό με 8 GB μνήμη ή περισσότερη.",
+                ModelKind.Chat, "Gemma 4 · E2B", 2_620_370_976, "Έξυπνος και αρκετά γρήγορος. Θέλει κινητό με 8 GB μνήμη ή περισσότερη.",
                 "$HF/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+            ),
+            Recommended(
+                ModelKind.Chat, "Gemma 3 · 1B", 720_425_600, "Ο πιο μικρός και γρήγορος. Μπερδεύεται εύκολα, γι' αυτό μόνο για κινητά με λίγη μνήμη.",
+                "$HF/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf",
             ),
         )
 

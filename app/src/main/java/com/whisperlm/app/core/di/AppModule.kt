@@ -3,6 +3,8 @@ package com.whisperlm.app.core.di
 import android.content.Context
 import androidx.room.Room
 import com.whisperlm.app.core.database.MnemeDatabase
+import com.whisperlm.app.ml.llm.LlmEngine
+import com.whisperlm.app.ml.llm.Mind
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -31,4 +33,7 @@ object AppModule {
     @Singleton
     fun database(@ApplicationContext context: Context): MnemeDatabase =
         Room.databaseBuilder(context, MnemeDatabase::class.java, MnemeDatabase.NAME).build()
+
+    @Provides
+    fun mind(engine: LlmEngine): Mind = engine
 }

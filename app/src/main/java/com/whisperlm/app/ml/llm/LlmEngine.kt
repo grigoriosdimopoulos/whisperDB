@@ -112,7 +112,7 @@ class LlmEngine @Inject constructor(
     private val keepAlive: KeepAlive,
     private val guard: CrashGuard,
     private val wakefulness: Wakefulness,
-) {
+) : Mind {
     private val dispatcher = Executors.newSingleThreadExecutor { Thread(it, "mneme-llm") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
@@ -120,7 +120,7 @@ class LlmEngine @Inject constructor(
     private val turn = Mutex()
 
     private val _state = MutableStateFlow<LlmState>(LlmState.Asleep)
-    val state: StateFlow<LlmState> = _state
+    override val state: StateFlow<LlmState> = _state
 
     /** True while an answer is being made; everything else that needs the processor should wait. */
     private val _answering = MutableStateFlow(false)
@@ -148,7 +148,7 @@ class LlmEngine @Inject constructor(
      * Loads the active model if it is not in memory already. With [urgent], somebody is
      * waiting for an answer: then nothing is measured, and a running test is broken off.
      */
-    suspend fun wakeUp(urgent: Boolean = false): Boolean = withContext(dispatcher) {
+    override suspend fun wakeUp(urgent: Boolean): Boolean = withContext(dispatcher) {
         visitors.incrementAndGet()
         if (urgent) breakOffTest()
         turn.withLock { ensureLoaded(measure = !urgent, asked = urgent) }.also { if (it && !urgent) measureWhenQuiet() }
@@ -219,14 +219,14 @@ class LlmEngine @Inject constructor(
         gpuTest?.takeIf { it.isActive }?.cancelAndJoin()
     }
 
-    fun stop() {
+    override fun stop() {
         currentStop.set(true)
         stops.incrementAndGet()
         if (loaded != null) LlamaNative.nativeCancel()
     }
 
     /** Reads the fixed beginning of every conversation ahead of the first question. */
-    suspend fun warmUp(messages: List<LlmMessage>) = withContext(dispatcher) {
+    override suspend fun warmUp(messages: List<LlmMessage>) = withContext(dispatcher) {
         beginning = messages
         readBeginning()
     }
@@ -238,11 +238,11 @@ class LlmEngine @Inject constructor(
         guard.end(CrashGuard.Work.Waking)
     }
 
-    suspend fun countTokens(text: String): Int = withContext(dispatcher) {
+    override suspend fun countTokens(text: String): Int = withContext(dispatcher) {
         if (loaded == null) -1 else LlamaNative.nativeCountTokens(text.toByteArray())
     }
 
-    suspend fun countTokens(messages: List<LlmMessage>): Int = withContext(dispatcher) {
+    override suspend fun countTokens(messages: List<LlmMessage>): Int = withContext(dispatcher) {
         if (loaded == null) -1 else LlamaNative.nativeCountChatTokens(messages.roles(), messages.contents())
     }
 
@@ -275,7 +275,7 @@ class LlmEngine @Inject constructor(
         }
     }
 
-    fun generate(messages: List<LlmMessage>, maxTokens: Int, temperature: Float = 0.3f): Flow<LlmEvent> = callbackFlow {
+    override fun generate(messages: List<LlmMessage>, maxTokens: Int, temperature: Float): Flow<LlmEvent> = callbackFlow {
         // A flag of its own for every answer: stopping one must not touch the next.
         val stopped = AtomicBoolean()
         currentStop = stopped
@@ -311,7 +311,7 @@ class LlmEngine @Inject constructor(
         }
         val thinking = ThinkFilter()
         val result = LlamaNative.nativeGenerate(
-            messages.roles(), messages.contents(), maxTokens, temperature, 40, 0.92f, 0.05f, 1.07f, 0,
+            messages.roles(), messages.contents(), maxTokens, temperature, 40, 0.92f, 0.05f, 1f, 0,
             object : LlamaNative.GenerateListener {
                 override fun onPrompt(done: Int, total: Int): Boolean {
                     trySend(LlmEvent.Reading(done, total))
