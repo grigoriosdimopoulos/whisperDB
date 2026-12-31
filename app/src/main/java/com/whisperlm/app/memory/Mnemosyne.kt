@@ -225,15 +225,15 @@ class Mnemosyne @Inject constructor(
      */
     private suspend fun lookUp(question: String, recall: Recall, recalled: Recalled, reader: Reader, reply: Reply) {
         val room = reader.chars(READING_SECONDS, MAX_EXCERPT_TOKENS)
-        // «Πότε είναι το ραντεβού; Και πού;»: a small model does not think of what was asked before.
+        // «Πότε είναι το ραντεβού;», «Και πού;»: a small model does not think of what was asked before.
         val asked = listOfNotNull(recalled.after, question).joinToString(" ")
-        val (first, messages) = reader.lay(recalled, room) { reader.prompt.answer(asked, it) }
+        val (first, messages) = reader.lay(recalled, room) { reader.prompt.answer(question, it, recalled.after) }
         if (first.isNotEmpty() && speak(messages, reply, first, patient = true) != Said.Nothing) return
         if (recalled.free) {
             speak(reader.prompt.help(asked), reply)
             return
         }
-        val (second, more) = reader.lay(recall.latest(first), room) { reader.prompt.answer(asked, it) }
+        val (second, more) = reader.lay(recall.latest(first), room) { reader.prompt.answer(question, it, recalled.after) }
         if (second.isNotEmpty() && speak(more, reply, second, patient = true) != Said.Nothing) return
         speak(reader.prompt.nothing(asked), reply)
     }

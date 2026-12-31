@@ -45,15 +45,16 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
     /** The lines as the model reads them. The same ones are measured again and again, until it is clear how many fit. */
     private val written = ConcurrentHashMap<String, String>()
 
-    /** A question about something that was said. The [excerpts] are already cut down to what fits. */
-    fun answer(question: String, excerpts: List<Excerpt>) = user {
+    /** A question about something that was said, or one that goes on from the one [before] it. The [excerpts] are already cut down to what fits. */
+    fun answer(question: String, excerpts: List<Excerpt>, before: String? = null) = user {
         append("Αποσπάσματα από τις συνομιλίες:\n\n")
         excerpts.forEach { append(excerpt(it)).append('\n') }
+        // «Ποιος θα οδηγάει; Και πότε φεύγουμε;»: with both in one line, a small model often answered only the first.
+        if (before != null) append("Πριν ρώτησα: «").append(before.trim()).append("»\n")
         append("Ερώτηση: ").append(question.trim())
         append("\nΑπάντησε μόνο από τα αποσπάσματα, κατευθείαν, με μία έως τρεις προτάσεις.")
-        // «Ποιος δεν θα πιει;» was answered with what somebody had said: «Εγώ δεν θα πιω». What was asked before this does not matter here.
-        val last = question.split(';', '?', '\u037E').lastOrNull { it.isNotBlank() }.orEmpty()
-        if (Phonetics.words(last).any { Phonetics.plain(it) in WHO }) {
+        // «Ποιος δεν θα πιει;» was answered with what somebody had said: «Εγώ δεν θα πιω».
+        if (Phonetics.words(question).any { Phonetics.plain(it) in WHO }) {
             append(" Όταν κάποιος λέει «εγώ», γράψε πώς τον λένε")
             excerpts.firstNotNullOfOrNull { excerpt -> excerpt.lines.firstOrNull { it.personId == null } }?.let { append(", όπως «η ").append(it.speakerName).append('»') }
             append('.')

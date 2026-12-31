@@ -119,7 +119,8 @@ class MemoryTest {
         val voices = said("Μαρία" to 1L, "Φωνή Β" to null, "Φωνή Γ" to null)
         assertTrue("όπως «η Φωνή Β»." in prompt.answer("Ποιος δεν θα πιει;", voices).content)
         assertTrue("γράψε πώς τον λένε. " in prompt.answer("Με ποιον θα πάω;", said("Μαρία" to 1L)).content)
-        assertTrue("πώς τον λένε" in prompt.answer("Πότε είναι το ραντεβού; Και με ποιον;", voices).content)
-        for (question in listOf("Τι θα πιούμε;", "Ποιος θα οδηγήσει; Και πότε φεύγουμε;", "Θα πιούμε κάτι", ";")) assertFalse(question, "πώς τον λένε" in prompt.answer(question, voices).content)
+        assertTrue("πώς τον λένε" in prompt.answer("Και με ποιον;", voices, "Πότε είναι το ραντεβού;").content)
+        assertFalse("πώς τον λένε" in prompt.answer("Και πότε φεύγουμε;", voices, "Ποιος θα οδηγήσει;").content)
+        assertFalse("πώς τον λένε" in prompt.answer("Τι θα πιούμε;", voices).content)
     }
 }

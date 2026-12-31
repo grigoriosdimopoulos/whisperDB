@@ -177,7 +177,7 @@ class MnemosyneTest {
         ask("Πόσο κάνει το ξενοδοχείο;")
         mind.says = { "Στο Μέτσοβο." }
         ask("Και πού;")
-        assertTrue(read(0), "Πόσο κάνει το ξενοδοχείο; Και πού;" in read(0) && "Μέτσοβο" in read(0) && "85 ευρώ" in read(0))
+        assertTrue(read(0), "Πριν ρώτησα: «Πόσο κάνει το ξενοδοχείο;»\nΕρώτηση: Και πού;\n" in read(0) && "Μέτσοβο" in read(0) && "85 ευρώ" in read(0))
         assertFalse("τακάκια" in read(0))
     }
 }
