@@ -76,7 +76,7 @@ data class Recommended(
                 "$HF/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", errors = 37, rank = WHISPER, first = false,
             ),
             Recommended(
-                ModelKind.Chat, "Gemma 4 · E4B", 4_215_695_776, "Ο πιο έξυπνος: κάνει τα λιγότερα λάθη και γράφει τα πιο σωστά ελληνικά. Θέλει περίπου διπλάσιο χρόνο από το E2B, και κινητό με 12 GB μνήμη ή περισσότερη.",
+                ModelKind.Chat, "Gemma 4 · E4B", 4_215_695_776, "Ο πιο έξυπνος: κάνει τα λιγότερα λάθη, και όταν δεν βρίσκει κάτι, συνήθως το λέει. Θέλει πάνω από διπλάσιο χρόνο από το E2B, και κινητό με 12 GB μνήμη ή περισσότερη.",
                 "$HF/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/main/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
             ),
             Recommended(

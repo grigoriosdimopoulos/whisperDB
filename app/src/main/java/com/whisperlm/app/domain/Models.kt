@@ -29,8 +29,11 @@ data class Speaker(
     companion object {
         private const val LETTERS = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"
 
+        /** What the label of everybody without a name begins with. */
+        const val ANONYMOUS = "Φωνή "
+
         fun anonymousLabel(index: Int): String =
-            "Φωνή " + if (index in LETTERS.indices) LETTERS[index].toString() else (index + 1).toString()
+            ANONYMOUS + if (index in LETTERS.indices) LETTERS[index].toString() else (index + 1).toString()
     }
 }
 
