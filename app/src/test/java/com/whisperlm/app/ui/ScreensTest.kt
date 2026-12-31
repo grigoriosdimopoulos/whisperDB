@@ -154,6 +154,12 @@ class ScreensTest {
         OracleContent(answered.copy(exchange = Exchange(Sample.chat, Thinking(Thinking.Phase.Speaking, null, Sample.chat[1].sources, "Δεν τρώει γαλακτοκομικά, γι' αυτό η Ελένη")), busy = true), OracleActions())
     }
 
+    @Test fun oracleParts() = shot("oracle-parts", Tab.Oracle, then = { says("Διαβάζω το μέρος 2 από τα 3") }) {
+        val first = "**0:00 – 5:10**\n- Η ομάδα τελειώνει την παρουσίαση ως την Παρασκευή.\n- Ο Νίκος φέρνει τους αριθμούς των πωλήσεων."
+        val asked = listOf(Sample.chat[0].copy(text = "Κάνε μου σύνοψη της τελευταίας συνομιλίας"))
+        OracleContent(answered.copy(exchange = Exchange(asked, Thinking(Thinking.Phase.Reading, 0.4f, Sample.chat[1].sources, first, part = 2, parts = 3)), busy = true), OracleActions())
+    }
+
     @Test fun hearingRest() = shot("hearing-rest", Tab.Hearing) {
         HearingContent(RecordingState.Idle, null, listOf(Forming(Sample.dialogues[1], Progress(Stage.Words, 0.45f, voices = 2))), Ear.Sharp, HearingActions())
     }
