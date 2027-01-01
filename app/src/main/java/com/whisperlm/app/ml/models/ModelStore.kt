@@ -88,12 +88,13 @@ class ModelStore @Inject constructor(
     suspend fun active(kind: ModelKind): File? = models.first().firstOrNull { it.kind == kind && it.active }?.file
 
     /** The minds that think about a question together: first the ones that think along, and last the one in use. Empty when none is. */
-    suspend fun minds(): List<ModelFile> {
-        val chosen = settings.current()
-        val all = models.first().filter { it.kind == ModelKind.Chat }
-        val last = all.firstOrNull { it.active } ?: return emptyList()
-        return all.filter { !it.active && it.name in chosen.minds }.take(MOST_MINDS - 1) + last
+    val minds: Flow<List<ModelFile>> = combine(models, settings.settings) { all, chosen ->
+        val own = all.filter { it.kind == ModelKind.Chat }
+        val last = own.firstOrNull { it.active } ?: return@combine emptyList()
+        own.filter { !it.active && it.name in chosen.minds }.take(MOST_MINDS - 1) + last
     }
+
+    suspend fun minds(): List<ModelFile> = minds.first()
 
     suspend fun thinkAlong(name: String, thinks: Boolean) = settings.setMind(name, thinks)
 

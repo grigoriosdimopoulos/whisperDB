@@ -45,7 +45,7 @@ class MnemeApp : Application() {
         scope.get().launch {
             importer.get().arrived.collect { model ->
                 when (model.kind) {
-                    ModelKind.Chat -> if (llm.get().reload()) llm.get().testGpu()
+                    ModelKind.Chat -> if (model.active) llm.get().open(model.file)
                     // It may have to wait for a long conversation, and what arrives after it does not wait with it.
                     ModelKind.Speech -> launch { tryout.get().welcome(model) }
                 }

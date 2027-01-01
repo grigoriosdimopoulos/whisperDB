@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +53,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.whisperlm.app.core.settings.EarNote
 import com.whisperlm.app.domain.Trial
+import com.whisperlm.app.ml.llm.LlmState
+import com.whisperlm.app.ml.llm.Tuning
 import com.whisperlm.app.ml.models.ModelFile
 import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.ml.models.ModelKind
@@ -77,6 +81,7 @@ import com.whisperlm.app.ui.components.signalEdge
 import com.whisperlm.app.ui.components.touchable
 import com.whisperlm.app.ui.components.lastOf
 import com.whisperlm.app.ui.theme.Ink
+import kotlinx.coroutines.delay
 
 class ModelActions(
     val pick: () -> Unit = {},
@@ -90,7 +95,10 @@ class ModelActions(
     val judge: ((Boolean) -> Unit)? = null,
     /** Lets a chat model think about a question along with the one in use, or not any more. */
     val thinkAlong: ((ModelFile, Boolean) -> Unit)? = null,
-)
+) {
+    /** The same, with another way to ask for a file. */
+    fun picking(pick: () -> Unit) = ModelActions(pick, download, activate, delete, tryOut, listenAlong, judge, thinkAlong)
+}
 
 /** The file picker and the way to the browser, for every place where models are chosen. */
 @Composable
@@ -135,11 +143,14 @@ private fun openInBrowser(context: Context, model: Recommended, messages: Messag
  * @param foreign the language that is spoken here is one that only Whisper knows: Whisper is offered first,
  *   and nothing is said about mistakes, which were counted in Greek
  * @param council the files of the models that listen or think along with the one in use, and for hearing [judges] whether the brain has a say
+ * @param engine which of the minds is being opened now and how far it is; [troubles] what is wrong with one, and [paces] how fast each is on this phone, by the name of its file
+ * @param news what becomes of a file that was asked for here: it is said where the person is looking
  */
 @Composable
 fun ModelSection(
     kind: ModelKind, models: List<ModelFile>, busy: Boolean, actions: ModelActions, dull: Boolean = false, notes: Map<String, EarNote> = emptyMap(), trying: Trying? = null,
     occupied: Boolean = false, foreign: Boolean = false, council: Set<String> = emptySet(), judges: Boolean = false,
+    engine: LlmState = LlmState.Asleep, troubles: Map<String, String> = emptyMap(), paces: Map<String, Tuning> = emptyMap(), news: @Composable () -> Unit = {},
 ) {
     val own = models.filter { it.kind == kind }
     val color = if (kind == ModelKind.Speech) Ink.Teal else Ink.Gold
@@ -147,6 +158,7 @@ fun ModelSection(
     var more by rememberSaveable { mutableStateOf(false) }
     // After a visit to the browser the next step lights up, until a file is here that was not here then.
     var before by rememberSaveable { mutableStateOf<String?>(null) }
+    var wanted by rememberSaveable { mutableStateOf("") }
     val visited = before?.split('/')?.let { was -> own.all { it.name in was } } == true
     LaunchedEffect(visited) { if (!visited) before = null }
     // A file may come in the place of one that is here, under the same name. Once a copy begins, the step has been taken.
@@ -165,23 +177,40 @@ fun ModelSection(
     }
     val download = { option: Recommended ->
         before = own.joinToString("/") { it.name }
+        wanted = option.fileName
         actions.download(option)
+    }
+    // A touch is answered at once, wherever on the screen the rest of it shows.
+    val named = { model: ModelFile -> known[model]?.title ?: Recommended.title(model) }
+    val use = { model: ModelFile ->
+        messages.show(
+            if (model.active) "Το ${named(model)} είναι ήδη σε χρήση." else if (kind == ModelKind.Speech) "Τώρα ακούει το ${named(model)}." else "Τώρα απαντά το ${named(model)}.",
+            if (kind == ModelKind.Speech) Glyphs.Ear else Glyphs.Mind,
+        )
+        actions.activate(model)
     }
 
     Glass(Modifier.fillMaxWidth(), accent = if (own.any { it.active }) color else Color.White) {
         Column(Modifier.padding(vertical = 8.dp).animateContentSize(spring(0.9f, 400f))) {
             for (model in own) {
-                ModelRow(model, known[model]?.title, errors(known[model]), color, { actions.activate(model) }, { forget = model }) {
+                ModelRow(model, known[model]?.title, errors(known[model]), color, { use(model) }, { forget = model }) {
+                    val first = own.firstOrNull { it.active }
                     if (kind == ModelKind.Speech) {
                         val joined = model.name in council
-                        val join = actions.listenAlong?.takeIf { !model.active && own.any { it.active } }
+                        val join = actions.listenAlong?.takeIf { !model.active && first != null }
                         Experience(model, notes[model.name] ?: EarNote(), trying, tryOut?.let { { it(model) } }, waits, color, joined, join?.let { { it(model, !joined) } })
-                    } else if (!model.active && own.any { it.active }) {
-                        actions.thinkAlong?.let { join ->
+                    } else {
+                        Opening(engine.takeIf { it.who?.name == model.name }, troubles[model.name], paces[model.name], color)
+                        actions.thinkAlong?.takeIf { !model.active && first != null }?.let { join ->
                             val joined = model.name in council
                             val full = own.count { !it.active && it.name in council } >= ModelStore.MOST_MINDS - 1
                             Joining(if (joined) "Σκέφτεται μαζί" else "Να σκέφτεται μαζί", joined, color, Modifier.padding(top = 6.dp, bottom = 4.dp)) {
-                                if (!joined && full) messages.show("Μαζί σκέφτονται το πολύ τρεις. Βγάλε πρώτα έναν από τους άλλους.", Glyphs.Mind) else join(model, !joined)
+                                if (!joined && full) {
+                                    messages.show("Μαζί σκέφτονται το πολύ τρεις. Βγάλε πρώτα έναν από τους άλλους.", Glyphs.Mind)
+                                } else {
+                                    messages.show(if (joined) "Το ${named(model)} δεν σκέφτεται πια μαζί." else "Το ${named(model)} σκέφτεται μαζί με το ${named(first!!)}.", Glyphs.Mind)
+                                    join(model, !joined)
+                                }
                             }
                         }
                     }
@@ -214,7 +243,10 @@ fun ModelSection(
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = Ink.Text,
                 )
             }
-            if (offered) Step(1, "Κατέβασε ένα με τον περιηγητή", color)
+            if (offered) {
+                val others = if (kind == ModelKind.Speech) "Αυτά δεν είναι ακόμα στο κινητό. Πάτα ένα για να το κατεβάσεις με τον περιηγητή" else "Αυτοί δεν είναι ακόμα στο κινητό. Πάτα έναν για να τον κατεβάσεις με τον περιηγητή"
+                Step(1, if (own.isEmpty()) "Κατέβασε ένα με τον περιηγητή" else others, color)
+            }
             for (option in leading) Suggestion(option, errors(option), color) { download(option) }
             AnimatedVisibility(more, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                 Column { for (option in others) Suggestion(option, errors(option), color) { download(option) } }
@@ -235,7 +267,8 @@ fun ModelSection(
                     Modifier.padding(start = 40.dp, end = 16.dp, top = 6.dp, bottom = 2.dp), style = MaterialTheme.typography.labelSmall, color = Ink.Faint,
                 )
             }
-            if (offered) Step(2, "Γύρνα εδώ και διάλεξε το αρχείο", color)
+            if (offered) Step(2, if (visited && wanted.isNotEmpty()) "Όταν κατέβει ολόκληρο, γύρνα εδώ και διάλεξε το αρχείο $wanted" else "Γύρνα εδώ και διάλεξε το αρχείο", color)
+            news()
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val lit = visited && !busy
                 val phase = rememberPulse(2_600)
@@ -291,7 +324,11 @@ private fun Suggestion(option: Recommended, errors: Int?, color: Color, onClick:
             errors?.let { Text(mistakes(it), style = MaterialTheme.typography.bodySmall, color = color) }
             Text(option.why, style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
         }
-        Icon(Glyphs.Down, null, Modifier.padding(start = 10.dp).size(20.dp), tint = color)
+        // Like the sign of a download everywhere else: nobody is to take this for one that is here and can be chosen.
+        Column(Modifier.padding(start = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Glyphs.Import, null, Modifier.size(20.dp), tint = color)
+            Text("Λήψη", style = MaterialTheme.typography.labelSmall, color = color)
+        }
     }
 }
 
@@ -320,6 +357,25 @@ private fun ModelRow(model: ModelFile, title: String?, errors: Int?, color: Colo
         }
         GlyphButton(Glyphs.Trash, "Διαγραφή", onDelete, tint = Ink.Faint, glyphSize = 19.dp)
     }
+}
+
+/**
+ * Whether a mind works on this phone: what is being done with it right now, what went wrong, and how fast it is.
+ *
+ * @param engine what the engine does, if it does it with this one
+ */
+@Composable
+private fun Opening(engine: LlmState?, trouble: String?, pace: Tuning?, color: Color) {
+    val speed = pace?.let { if (it.gpuWins) it.gpuOutputSpeed else it.outputSpeed }?.let { "γράφει ${number(it)} σύμβολα το δευτερόλεπτο" }
+    val working = engine is LlmState.Waking || engine is LlmState.Tuning
+    val text = when (engine) {
+        is LlmState.Waking -> "Ανοίγει… ${(engine.progress * 100).toInt()}%"
+        is LlmState.Tuning -> "Άνοιξε. Μετράω πόσο γρήγορα γράφει…"
+        is LlmState.Ready -> listOfNotNull("Άνοιξε και είναι έτοιμο", speed).joinToString(", ")
+        else -> trouble ?: speed?.let { "Εδώ $it" } ?: return
+    }
+    Text(text, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = if (working || engine is LlmState.Ready) color else if (trouble != null) Ink.Coral else Ink.Faint)
+    if (working) AxonProgress((engine as? LlmState.Waking)?.progress, Modifier.padding(top = 2.dp, bottom = 4.dp), color, 4.dp)
 }
 
 private fun mistakes(inAHundred: Int) = "${Format.count(inAHundred, "λάθος", "λάθη")} στις 100 λέξεις"
@@ -427,19 +483,43 @@ private fun LivingDot(on: Boolean, color: Color) {
     }
 }
 
-/** A file on its way in, and then how it ended. */
+/**
+ * A file on its way in, and then how it ended.
+ *
+ * @param within the section where the file was asked for. There the card comes into view by itself.
+ */
 @Composable
-fun ImportCard(state: ModelImport?, cancel: () -> Unit, dismiss: () -> Unit) {
+fun ImportCard(state: ModelImport?, cancel: () -> Unit, dismiss: () -> Unit, within: ModelKind? = null) {
     val last = lastOf(state)
+    val place = remember { BringIntoViewRequester() }
+    LaunchedEffect(state == null, state?.error, state?.arrived) {
+        if (state == null || within == null) return@LaunchedEffect
+        // It has its full height only when it has come in.
+        delay(400)
+        place.bringIntoView()
+    }
     AnimatedVisibility(state != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
         val shown = last ?: return@AnimatedVisibility
-        Glass(Modifier.fillMaxWidth(), accent = if (shown.error != null) Ink.Coral else Ink.Gold) {
+        Glass(
+            Modifier.fillMaxWidth().then(if (within != null) Modifier.padding(horizontal = 14.dp, vertical = 6.dp).bringIntoViewRequester(place) else Modifier),
+            accent = if (shown.error != null) Ink.Coral else Ink.Gold,
+        ) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (shown.error != null) {
                         Text(shown.error, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
                     } else if (shown.arrived) {
-                        Text("Αντιγράφηκε", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                        val came = shown.model
+                        Text(if (came == null) "Αντιγράφηκε" else "Αντιγράφηκε το ${Recommended.title(came)}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                        if (came != null && within != null) {
+                            val where = when {
+                                came.kind == ModelKind.Chat && within == ModelKind.Chat -> "Ήρθε σε χρήση και ανοίγει τώρα. Πιο πάνω, κάτω από το όνομά του, γράφει αν δουλεύει εδώ."
+                                came.kind == ModelKind.Chat -> "Είναι μοντέλο συνομιλίας. Το έβαλα πιο κάτω, στον Νοῦ."
+                                within == ModelKind.Speech -> "Ήρθε σε χρήση και δοκιμάζεται τώρα. Πιο πάνω, κάτω από το όνομά του, γράφει αν δουλεύει εδώ."
+                                else -> "Είναι μοντέλο ακοής. Το έβαλα πιο πάνω, στην Ἀκοή."
+                            }
+                            Text(where, style = MaterialTheme.typography.bodySmall, color = Ink.PaleGold)
+                        }
                         if (shown.mended > 0) {
                             Text("Είχε ${Format.count(shown.mended, "χαλασμένο κομμάτι", "χαλασμένα κομμάτια")}. Το διόρθωσα από το προηγούμενο αρχείο σου.", style = MaterialTheme.typography.bodySmall, color = Ink.Teal)
                         }

@@ -9,6 +9,7 @@ import com.whisperlm.app.domain.ChatRole
 import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.domain.DialogueState
 import com.whisperlm.app.domain.Person
+import com.whisperlm.app.memory.Council
 import com.whisperlm.app.memory.Mnemosyne
 import com.whisperlm.app.memory.Thinking
 import com.whisperlm.app.ml.llm.LlmEngine
@@ -16,6 +17,7 @@ import com.whisperlm.app.ml.llm.LlmState
 import com.whisperlm.app.ml.llm.LlmStats
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.ui.components.Format
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
@@ -70,6 +72,12 @@ class OracleModel @Inject constructor(
     /** File name of the chat model; empty when there is none, null while we do not know. */
     val chatModel: StateFlow<String?> = models.models.map { list -> list.firstOrNull { it.kind == ModelKind.Chat && it.active }?.name.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** What the minds are called that think about the next question, and first the one in use. */
+    val minds: StateFlow<List<String>> = models.minds.map { all -> all.reversed().map { Recommended.title(it) } }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Who has thought about the last question. */
+    val council: StateFlow<Council?> = mnemosyne.council
 
     val memory: StateFlow<Memory?> = combine(dialogues.dialogues, people.people, models.models) { d, p, m ->
         val ready = d.filter { it.state.hasText }

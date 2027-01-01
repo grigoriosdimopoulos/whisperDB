@@ -61,6 +61,9 @@ data class Thinking(
     data class Draft(val mind: String, val text: String)
 }
 
+/** Who has thought about the last question, where several are chosen to think together, and who of them [wrote] what was answered. */
+data class Council(val minds: List<String>, val wrote: List<String>)
+
 /**
  * Answers questions about the conversations: searches them, gives the best
  * excerpts to the language model and passes on what it says. Where several models
@@ -91,6 +94,9 @@ class Mnemosyne @Inject constructor(
     /** How the last answer went, for those who want to know. */
     private val _lastStats = MutableStateFlow<LlmStats?>(null)
     val lastStats: StateFlow<LlmStats?> = _lastStats
+
+    private val _council = MutableStateFlow<Council?>(null)
+    val council: StateFlow<Council?> = _council
 
     private var job: Job? = null
 
@@ -174,12 +180,17 @@ class Mnemosyne @Inject constructor(
     }
 
     /** What the reader sees of an answer, and where it comes from. Until the last one speaks, it is what the one [before] it has answered. */
-    private class Reply(var text: String = "", var sources: List<Source> = emptyList(), var before: Reply? = null)
+    private class Reply(var text: String = "", var sources: List<Source> = emptyList(), var before: Reply? = null) {
+        /** Who wrote it, when that is not the one in use. */
+        val wrote = LinkedHashSet<String>()
+    }
 
     /** @param about the only conversation the answer may come from */
     private suspend fun answer(question: String, history: List<ChatMessage>, about: Long? = null) {
         val reply = Reply()
         val awake = wakefulness.hold("answer")
+        var council: Council? = null
+        _council.value = null
         try {
             val recall = keeper.recall()
             val earlier = history.filter { it.role == ChatRole.User }.map { it.text }
@@ -196,7 +207,12 @@ class Mnemosyne @Inject constructor(
             val before = history.takeLast(6)
             // Small talk and recipes are not worth it that several minds wake up.
             val together = minds.size > 1 && recalled.wish != Wish.Chat && !recalled.free
-            val others = if (together) consult(minds, question, recall, recalled, before, reply) else emptyList()
+            val first = Recommended.title(minds.last())
+            // Whoever has chosen several is told when only one of them answers.
+            if (minds.size > 1 && !together) show { it.copy(mind = first) }
+            val company = if (together) consult(minds, question, recall, recalled, before, reply) else Company()
+            val others = company.said
+            if (minds.size > 1) council = Council(company.minds + first, listOf(first))
             if (!wakeUp()) {
                 _error.value = (llm.state.value as? LlmState.Failed)?.reason ?: "Το μοντέλο συνομιλίας δεν άνοιξε."
                 return
@@ -210,7 +226,7 @@ class Mnemosyne @Inject constructor(
                 Wish.Summary -> sumUp(question, recall, recalled, reader, reply, others)
                 Wish.Overview -> {
                     val theirs = others.firstOrNull().orEmpty()
-                    val (excerpts, messages) = reader.survey(question, recalled, theirs)
+                    val (excerpts, messages) = reader.survey(question, recalled, theirs.texts())
                     if (excerpts.isEmpty()) reply.text = "${PromptBuilder.IGNORANCE}." else decide(messages, theirs, reply, excerpts) { reader.prompt.overview(question, excerpts, it) }
                 }
                 Wish.Answer -> lookUp(question, recall, recalled, reader, reply, others.firstOrNull().orEmpty())
@@ -224,6 +240,7 @@ class Mnemosyne @Inject constructor(
                 val last = if (reply.text.isBlank()) reply.before ?: reply else reply
                 val text = last.text.trim()
                 if (text.isNotEmpty()) chat.addAnswer(text, if (PromptBuilder.admitsIgnorance(text)) emptyList() else last.sources.take(MAX_SOURCES))
+                if (text.isNotEmpty()) _council.value = council?.let { it.copy(wrote = last.wrote.toList().ifEmpty { it.wrote }) }
                 _thinking.value = null
             }
             awake.close()
@@ -263,14 +280,16 @@ class Mnemosyne @Inject constructor(
         return all - lost
     }
 
+    /** What those have [said] who think along: all that they say of one thing together, and of a long conversation so for every part of it. [minds] are those who were awake. */
+    private class Company(val said: List<List<Thinking.Draft>> = emptyList(), val minds: List<String> = emptyList())
+
     /**
-     * What the others answer, each for itself: all that they say of one thing together, and of a long conversation so for every
-     * part of it. Only one of them fits into the memory at a time, so they come one after the other, and last the one in use.
-     * Whoever does not wake up is left out.
+     * What the others answer, each for itself. Only one of them fits into the memory at a time, so they come one after the
+     * other, and last the one in use. Whoever does not wake up is left out.
      */
-    private suspend fun consult(minds: List<ModelFile>, question: String, recall: Recall, recalled: Recalled, history: List<ChatMessage>, reply: Reply): List<List<String>> {
+    private suspend fun consult(minds: List<ModelFile>, question: String, recall: Recall, recalled: Recalled, history: List<ChatMessage>, reply: Reply): Company {
         val parts = if (recalled.wish == Wish.Summary) prompt().let { prompt -> spread(recall.parts(recalled.about!!, SHARED_CHARS) { prompt.excerpt(it).length }, SHARED_PARTS) } else emptyList()
-        val said = List(parts.size.coerceAtLeast(1)) { ArrayList<String>() }
+        val said = List(parts.size.coerceAtLeast(1)) { ArrayList<Thinking.Draft>() }
         val drafts = ArrayList<Thinking.Draft>()
         val absent = ArrayList<String>()
         minds.forEachIndexed { i, mind ->
@@ -282,7 +301,7 @@ class Mnemosyne @Inject constructor(
                 return@forEachIndexed
             }
             val reader = reader(history)
-            val own = Reply()
+            val own = Reply().apply { wrote += name }
             for (n in said.indices) {
                 val (excerpts, messages) = when {
                     parts.size > 1 -> listOf(parts[n]) to listOf(reader.prompt.system, reader.prompt.part(parts[n], n + 1, parts.size, points(parts.size)))
@@ -307,7 +326,7 @@ class Mnemosyne @Inject constructor(
                     break
                 }
                 if (came == Said.Nothing) continue
-                said[n] += answer.text
+                said[n] += Thinking.Draft(name, answer.text)
                 own.text = below(own.text, if (parts.size > 1) heading(parts[n]) + answer.text else answer.text)
                 own.sources = (if (parts.size > 1) parts.take(1) else excerpts).map { it.source() }
             }
@@ -317,7 +336,7 @@ class Mnemosyne @Inject constructor(
             }
         }
         if (absent.isNotEmpty()) _error.value = "${absent.joinToString(" και ") { "Το «$it»" }} δεν μπόρεσε να απαντήσει σε αυτό το κινητό. Η απάντηση βγήκε χωρίς αυτό."
-        return if (drafts.isEmpty()) emptyList() else said
+        return Company(if (drafts.isEmpty()) emptyList() else said, minds.filter { !it.active }.map { Recommended.title(it) } - absent.toSet())
     }
 
     /** Of a very long conversation only some parts can be read in the time that somebody waits, and those come from its whole length. */
@@ -329,6 +348,8 @@ class Mnemosyne @Inject constructor(
     /** Which part of a long conversation the lines below it are about. */
     private fun heading(part: Excerpt): String = "**${clock(part.startMs)} – ${clock(part.lines.last().endMs)}**\n"
 
+    private fun List<Thinking.Draft>.texts() = map { it.text }
+
     private fun below(text: String, next: String): String = if (text.isEmpty()) next else "${text.trimEnd()}\n\n$next"
 
     /**
@@ -336,7 +357,7 @@ class Mnemosyne @Inject constructor(
      * answers is the right one, and that stays. When it does not say, or is stopped, its own does.
      */
     private suspend fun decide(
-        messages: List<LlmMessage>, others: List<String>, reply: Reply, excerpts: List<Excerpt>, patient: Boolean = false, title: String = "", maxTokens: Int = MAX_ANSWER_TOKENS,
+        messages: List<LlmMessage>, others: List<Thinking.Draft>, reply: Reply, excerpts: List<Excerpt>, patient: Boolean = false, title: String = "", maxTokens: Int = MAX_ANSWER_TOKENS,
         which: (List<String>) -> LlmMessage,
     ): Said {
         if (others.isEmpty()) return speak(messages, reply, excerpts, patient, title, maxTokens)
@@ -348,11 +369,11 @@ class Mnemosyne @Inject constructor(
         if (first == Said.Answer && reply.text.isEmpty()) reply.before = Reply(title + own.text, own.sources)
 
         // Its own comes first: where several are right, the first of them is taken.
-        val answers = listOf(own.text.trim().ifEmpty { "${PromptBuilder.IGNORANCE}." }) + others
+        val answers = listOf(Thinking.Draft(name, own.text.trim().ifEmpty { "${PromptBuilder.IGNORANCE}." })) + others
         show { it.copy(phase = Thinking.Phase.Reading, fraction = 0f, deciding = true) }
         var said = ""
         var reason = LlmStats.DONE
-        llm.generate(messages.dropLast(1) + which(answers), CHOICE_TOKENS, temperature = 0f).collect { event ->
+        llm.generate(messages.dropLast(1) + which(answers.texts()), CHOICE_TOKENS, temperature = 0f).collect { event ->
             when (event) {
                 is LlmEvent.Reading -> show { it.copy(fraction = event.done.toFloat() / event.total.coerceAtLeast(1)) }
                 is LlmEvent.Text -> said += event.text
@@ -360,10 +381,11 @@ class Mnemosyne @Inject constructor(
             }
         }
         val chosen = PromptBuilder.chosen(said)?.let(answers::getOrNull) ?: answers.first()
-        val nothing = PromptBuilder.admitsIgnorance(chosen)
+        val nothing = PromptBuilder.admitsIgnorance(chosen.text)
         if (!nothing) {
-            reply.text = below(reply.text, title + chosen)
+            reply.text = below(reply.text, title + chosen.text)
             reply.sources = excerpts.map { it.source() }
+            reply.wrote += chosen.mind
         }
         show { it.copy(text = reply.text, drafts = drafts, deciding = false) }
         return if (reason != LlmStats.DONE && reason != LlmStats.LENGTH) Said.Stopped else if (nothing) Said.Nothing else Said.Answer
@@ -373,10 +395,10 @@ class Mnemosyne @Inject constructor(
      * A question about something that was said. When the model finds no answer in what the search brought, it reads what was
      * said last. Only then does it have to say that it does not remember. A recipe is not looked for that long.
      */
-    private suspend fun lookUp(question: String, recall: Recall, recalled: Recalled, reader: Reader, reply: Reply, others: List<String>) {
+    private suspend fun lookUp(question: String, recall: Recall, recalled: Recalled, reader: Reader, reply: Reply, others: List<Thinking.Draft>) {
         // «Πότε είναι το ραντεβού;», «Και πού;»: a small model does not think of what was asked before.
         val asked = listOfNotNull(recalled.after, question).joinToString(" ")
-        val (first, messages) = reader.search(question, recalled, others)
+        val (first, messages) = reader.search(question, recalled, others.texts())
         if (first.isNotEmpty() && decide(messages, others, reply, first, patient = true) { reader.prompt.answer(question, first, recalled.after, it) } != Said.Nothing) return
         if (recalled.free) {
             speak(reader.prompt.help(asked), reply)
@@ -388,7 +410,7 @@ class Mnemosyne @Inject constructor(
     }
 
     /** What one conversation was about. One that is too long to be read at once is told part by part, while it is being read. */
-    private suspend fun sumUp(question: String, recall: Recall, recalled: Recalled, reader: Reader, reply: Reply, others: List<List<String>>) {
+    private suspend fun sumUp(question: String, recall: Recall, recalled: Recalled, reader: Reader, reply: Reply, others: List<List<Thinking.Draft>>) {
         val prompt = reader.prompt
         // It reads the same parts as the others have, or it could not tell which of them is right.
         val alone = others.isEmpty()
@@ -396,7 +418,7 @@ class Mnemosyne @Inject constructor(
         val parts = recall.parts(recalled.about!!, room) { prompt.excerpt(it).length }
         if (parts.size <= 1) {
             val theirs = others.firstOrNull().orEmpty()
-            val (excerpts, messages) = reader.lay(recalled, room, theirs) { prompt.summary(question, it) }
+            val (excerpts, messages) = reader.lay(recalled, room, theirs.texts()) { prompt.summary(question, it) }
             if (excerpts.isEmpty()) _error.value = "Αυτή η συνομιλία δεν έχει λόγια." else decide(messages, theirs, reply, excerpts) { prompt.summary(question, excerpts, it) }
             return
         }

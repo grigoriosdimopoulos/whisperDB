@@ -13,12 +13,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -33,6 +37,7 @@ import com.whisperlm.app.domain.DialogueState
 import com.whisperlm.app.domain.Heard
 import com.whisperlm.app.domain.Line
 import com.whisperlm.app.domain.Trial
+import com.whisperlm.app.memory.Council
 import com.whisperlm.app.memory.Found
 import com.whisperlm.app.memory.Search
 import com.whisperlm.app.memory.Thinking
@@ -174,6 +179,30 @@ class ScreensTest {
     ) {
         val drafts = listOf(Thinking.Draft("Nemotron 3.5 Bolt · E4B", "Η Ελένη, γιατί δεν τρώει γαλακτοκομικά."), Thinking.Draft("Qwen 3.5 · 9B", "Το κατσικίσιο γάλα το πίνει η Ελένη."), Thinking.Draft("Gemma 4 · E4B", "Το κατσικίσιο γάλα είναι για την Ελένη."))
         OracleContent(answered.copy(exchange = Exchange(Sample.chat.take(1), Thinking(Thinking.Phase.Reading, 0.5f, Sample.chat[1].sources, mind = "Gemma 4 · E4B", turn = 3, minds = 3, drafts = drafts, deciding = true)), busy = true), OracleActions())
+    }
+
+    /** What has become of the choice stands in the line at the top and below the answer, whoever is in the memory right now. */
+    @Test fun oracleCouncil() {
+        val three = answered.copy(exchange = Exchange(Sample.chat.take(2), null), chatModel = "gemma-4-E4B.gguf", minds = listOf("Gemma 4 · E4B", "Nemotron 3.5 Bolt · E4B", "Qwen 3.5 · 9B"), council = Council(listOf("Nemotron 3.5 Bolt · E4B", "Qwen 3.5 · 9B", "Gemma 4 · E4B"), listOf("Qwen 3.5 · 9B")))
+        var state by mutableStateOf(three)
+        shot(
+            "oracle-council", Tab.Oracle,
+            then = {
+                says("Gemma 4 · E4B και άλλοι 2")
+                says("Σκέφτηκαν Nemotron 3.5 Bolt · E4B, Qwen 3.5 · 9B, Gemma 4 · E4B. Την απάντηση την έγραψε το Qwen 3.5 · 9B.")
+                state = three.copy(minds = three.minds.take(2), council = Council(listOf("Gemma 4 · E4B"), listOf("Gemma 4 · E4B")))
+                rule.mainClock.advanceTimeBy(500)
+                says("Gemma 4 · E4B και άλλος ένας")
+                says("Απάντησε μόνο το Gemma 4 · E4B. Σε κουβεντούλα και σε γενικές ερωτήσεις δεν σκέφτονται όλοι.")
+                // Another one may still be in the memory: then nothing is said about where this one runs.
+                state = three.copy(minds = three.minds.take(1), council = null)
+                rule.mainClock.advanceTimeBy(500)
+                rule.onNodeWithText("Gemma 4 · E4B").assertIsDisplayed()
+                state = state.copy(chatModel = loaded.file.name, minds = listOf("Gemma 3 · 1B"))
+                rule.mainClock.advanceTimeBy(500)
+                says("Gemma 3 · 1B · επεξεργαστής")
+            },
+        ) { OracleContent(state, OracleActions()) }
     }
 
     @Test fun hearingRest() = shot("hearing-rest", Tab.Hearing) {
@@ -463,8 +492,9 @@ class ScreensTest {
                 rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_500f) }
                 rule.mainClock.advanceTimeBy(1_500)
                 Shots.take(rule, "workshop-minds-below")
-                // What is not here yet is suggested.
+                // What is not here yet is suggested, and says that it is not.
                 says("Gemma 4 · 12B · 6,7\u00A0GB")
+                says("Αυτοί δεν είναι ακόμα στο κινητό. Πάτα έναν για να τον κατεβάσεις με τον περιηγητή")
             },
         ) {
             CompositionLocalProvider(LocalMessages provides messages) {
@@ -474,6 +504,85 @@ class ScreensTest {
                 )
             }
         }
+    }
+
+    /** A finger on the name of a mind brings it into use, a finger on what stands below the name lets it think along, and both are answered at once. */
+    @Test fun workshopTouched() {
+        val done = ArrayList<String>()
+        val messages = Messages()
+        val own = listOf("gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf", "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf", "Qwen3.5-9B-Q4_0.gguf", "my-own-mind.gguf")
+            .map { name -> ModelFile(ModelKind.Chat, File("/models/$name"), name.startsWith("gemma-4-E4B")) }
+        var state by mutableStateOf(
+            workshop.copy(
+                models = own, settings = Settings(language = "el", minds = setOf(own[1].name)), engine = LlmState.Waking(0.45f, own[1].file),
+                troubles = mapOf(own[2].name to "Όσο δούλευε, η εφαρμογή έκλεισε απότομα. Από εδώ και πέρα τον ανοίγω με τρόπο που θέλει λιγότερη μνήμη, αλλά αργεί περισσότερο."),
+                paces = mapOf(own[0].name to tuning.copy(gpu = Tuning.GpuResult.Wrong), own[3].name to tuning),
+            ),
+        )
+        shot(
+            "workshop-touched",
+            then = {
+                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 620f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                Shots.take(rule, "workshop-touched-minds")
+                says("Ανοίγει… 45%")
+                says("Όσο δούλευε, η εφαρμογή έκλεισε απότομα.")
+                says("Εδώ γράφει 17,4 σύμβολα το δευτερόλεπτο")
+                says("Εδώ γράφει 24 σύμβολα το δευτερόλεπτο")
+                fun touch(text: String, nth: Int = 0) {
+                    rule.onAllNodesWithText(text)[nth].assertIsDisplayed().performTouchInput { click() }
+                    rule.mainClock.advanceTimeBy(600)
+                }
+                touch("Nemotron 3.5 Bolt · E4B")
+                assertEquals(listOf("use ${own[1].name}") to "Τώρα απαντά το Nemotron 3.5 Bolt · E4B.", done to messages.current?.text)
+                touch("Να σκέφτεται μαζί")
+                assertEquals("${own[2].name} true" to "Το Qwen 3.5 · 9B σκέφτεται μαζί με το Gemma 4 · E4B.", done.last() to messages.current?.text)
+                touch("Σκέφτεται μαζί")
+                assertEquals("${own[1].name} false" to "Το Nemotron 3.5 Bolt · E4B δεν σκέφτεται πια μαζί.", done.last() to messages.current?.text)
+                touch("Gemma 4 · E4B")
+                assertEquals("use ${own[0].name}" to "Το Gemma 4 · E4B είναι ήδη σε χρήση.", done.last() to messages.current?.text)
+                assertEquals(4, done.size)
+
+                // What comes of it stands in the same row.
+                state = state.copy(engine = LlmState.Tuning(own[1].file))
+                rule.mainClock.advanceTimeBy(600)
+                says("Άνοιξε. Μετράω πόσο γρήγορα γράφει…")
+                state = state.copy(engine = LlmState.Ready(loaded.copy(file = own[3].file)))
+                rule.mainClock.advanceTimeBy(600)
+                says("Άνοιξε και είναι έτοιμο, γράφει 24 σύμβολα το δευτερόλεπτο")
+            },
+        ) {
+            CompositionLocalProvider(LocalMessages provides messages) {
+                WorkshopContent(state, ModelActions(activate = { done += "use ${it.name}" }, thinkAlong = { model, thinks -> done += "${model.name} $thinks" }), WorkshopActions())
+            }
+        }
+    }
+
+    /** What becomes of a file is told where it was asked for, and not at the top of a page that somebody has scrolled away from. */
+    @Test fun workshopArriving() {
+        var state by mutableStateOf(workshop)
+        var asked = 0
+        shot(
+            "workshop-arriving",
+            then = {
+                val page = rule.onNode(hasScrollAction())
+                page.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_900f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                rule.onAllNodesWithText("Επιλογή αρχείου").onLast().assertIsDisplayed().performTouchInput { click() }
+                assertEquals(1, asked)
+                state = state.copy(importing = ModelImport(0.3f))
+                rule.mainClock.advanceTimeBy(2_500)
+                Shots.take(rule, "workshop-arriving-copy")
+                rule.onNodeWithText("Αντιγράφω το μοντέλο… 30%").assertIsDisplayed()
+                state = state.copy(importing = ModelImport(1f, "Δεν υπάρχει αρκετός χώρος: χρειάζονται 5,6 GB ελεύθερα."))
+                rule.mainClock.advanceTimeBy(2_500)
+                rule.onNodeWithText("Δεν υπάρχει αρκετός χώρος: χρειάζονται 5,6 GB ελεύθερα.").assertIsDisplayed()
+                state = state.copy(importing = ModelImport(1f, arrived = true, model = Sample.models.first { it.kind == ModelKind.Speech }))
+                rule.mainClock.advanceTimeBy(2_500)
+                Shots.take(rule, "workshop-arriving-done")
+                rule.onNodeWithText("Είναι μοντέλο ακοής. Το έβαλα πιο πάνω, στην Ἀκοή.").assertIsDisplayed()
+            },
+        ) { WorkshopContent(state, ModelActions(pick = { asked++ }, thinkAlong = { _, _ -> }), WorkshopActions()) }
     }
 
     /** One of them does not work on this phone, and the other one is being tried. */

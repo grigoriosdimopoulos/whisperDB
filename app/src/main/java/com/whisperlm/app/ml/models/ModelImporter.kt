@@ -22,8 +22,9 @@ import kotlinx.coroutines.sync.withLock
  * A model on its way into the app, or what became of it.
  *
  * @param mended how many of its pieces were damaged and could be taken from an older copy
+ * @param model the last one that has arrived
  */
-data class ModelImport(val fraction: Float, val error: String? = null, val arrived: Boolean = false, val mended: Int = 0) {
+data class ModelImport(val fraction: Float, val error: String? = null, val arrived: Boolean = false, val mended: Int = 0, val model: ModelFile? = null) {
     val copying: Boolean get() = error == null && !arrived
 }
 
@@ -55,11 +56,13 @@ class ModelImporter @Inject constructor(
         // Of which models the file is damaged. Another one in the same choice may bring what is missing.
         val hurt = LinkedHashMap<String, String>()
         var mended = 0
+        var last: ModelFile? = null
         for ((i, uri) in uris.withIndex()) {
             _state.value = ModelImport(i / uris.size.toFloat())
             try {
                 val came = store.add(uri, null) { _state.value = ModelImport((i + it) / uris.size) }
                 mended += came.mended
+                last = came.model
                 hurt -= came.model.name
                 came.condition?.let { if (it.hurt.isNotEmpty()) hurt[came.model.name] = "Το αρχείο του ${Recommended.title(came.model)} ${damaged(it.hurt.size, it.pieces)}" }
                 _arrived.emit(came.model)
@@ -72,7 +75,7 @@ class ModelImporter @Inject constructor(
             }
         }
         val error = hurt.values.lastOrNull() ?: failure
-        _state.value = ModelImport(1f, error, arrived = error == null, mended)
+        _state.value = ModelImport(1f, error, arrived = error == null, mended, last)
     }
 
     fun cancel() {

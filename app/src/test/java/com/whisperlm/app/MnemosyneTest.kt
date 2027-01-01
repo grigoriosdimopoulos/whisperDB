@@ -18,6 +18,7 @@ import com.whisperlm.app.data.ProcessedLine
 import com.whisperlm.app.data.ProcessedVoice
 import com.whisperlm.app.domain.ChatMessage
 import com.whisperlm.app.domain.ChatRole
+import com.whisperlm.app.memory.Council
 import com.whisperlm.app.memory.Mnemosyne
 import com.whisperlm.app.ml.llm.LlmEvent
 import com.whisperlm.app.ml.llm.LlmMessage
@@ -211,6 +212,7 @@ class MnemosyneTest {
         val id = talk("Ταξίδι", 0, listOf("Το ξενοδοχείο κάνει ογδόντα πέντε ευρώ.", "Είναι στο Μέτσοβο."))
         mind.others = mapOf("first.gguf" to { _ -> "Κάνει 58 ευρώ." }, "second.gguf" to { _ -> "Κάνει 85 ευρώ." })
         mind.says = { text -> if ("αριθμό της" in text) "Απάντηση 1" else "Κάνει 85 ευρώ, στο Μέτσοβο." }
+        assertEquals(null, mnemosyne.council.value)
         val shown = CopyOnWriteArrayList<List<String>>()
         val watcher = scope.launch { mnemosyne.thinking.collect { now -> now?.let { shown += listOf(it.mind.orEmpty(), "${it.turn}/${it.minds}", it.drafts.joinToString { d -> "${d.mind}: ${d.text}" }, it.text) } } }
         for (question in listOf("Πόσο κάνει το ξενοδοχείο;", "Κάνε μου σύνοψη της τελευταίας συνομιλίας", "Τι είπαμε σήμερα;")) {
@@ -218,6 +220,7 @@ class MnemosyneTest {
             val answer = ask(question)
             assertEquals("Κάνει 85 ευρώ, στο Μέτσοβο." to listOf(id), answer.text to answer.from())
             assertEquals(listOf("first.gguf", "second.gguf", "the one in use", "the one in use"), mind.spoke)
+            assertEquals(Council(listOf("first", "second", "mind"), listOf("mind")), mnemosyne.council.value)
             for (i in 0..2) assertTrue("all read what was said", "Μέτσοβο" in read(i) && question in read(i))
             assertTrue("none of them knows what the other says", (0..2).none { "58 ευρώ" in read(it) })
             // Only after an answer of its own the last one is shown those of the others, below the same words.
@@ -238,7 +241,14 @@ class MnemosyneTest {
             mind.spoke.clear()
             ask(question)
             assertEquals(question, listOf("the one in use"), mind.spoke.distinct())
+            // Whoever has chosen three is told that it was only one.
+            assertEquals(Council(listOf("mind"), listOf("mind")), mnemosyne.council.value)
         }
+
+        // Nobody has to be told that who has chosen one.
+        for (name in listOf("first.gguf", "second.gguf")) store.thinkAlong(name, false)
+        ask("Πόσο κάνει το ξενοδοχείο;")
+        assertEquals(null, mnemosyne.council.value)
     }
 
     @Test fun aLongConversationIsReadPartByPartByAllOfThem() = runBlocking {
@@ -258,6 +268,7 @@ class MnemosyneTest {
         }
         assertEquals(answer.text, parts, Regex("\\*\\*\\d+:\\d\\d – \\d+:\\d\\d\\*\\*\n- Του δεύτερου για το \\d+\\.").findAll(answer.text).count())
         assertEquals(listOf(id), answer.from())
+        assertEquals(Council(listOf("first", "second", "mind"), listOf("second")), mnemosyne.council.value)
 
         // Whoever does not choose keeps to its own, for every part.
         mind.says = { text -> if ("αριθμό της" in text) "" else "- Το θέμα ${first(text)}." }
@@ -277,6 +288,7 @@ class MnemosyneTest {
         assertEquals("Κάνει 85 ευρώ.", chat.messages.first().last().text)
         assertEquals("Το «first» δεν μπόρεσε να απαντήσει σε αυτό το κινητό. Η απάντηση βγήκε χωρίς αυτό.", mnemosyne.error.value)
         assertEquals("nothing to compare with", listOf("second.gguf", "the one in use"), mind.spoke)
+        assertEquals("one that found nothing has thought about it, too", Council(listOf("second", "mind"), listOf("mind")), mnemosyne.council.value)
 
         // One that has brought the app down again and again is not asked any more, and the reader is told.
         mind.lost = "first.gguf"
@@ -306,6 +318,7 @@ class MnemosyneTest {
         mind.says = { "" }
         val answer = ask("Κάνε μου σύνοψη της τελευταίας συνομιλίας")
         assertEquals("Κάνει 85 ευρώ." to listOf(id), answer.text to answer.from())
+        assertEquals(listOf("second"), mnemosyne.council.value?.wrote)
 
         // A choice that is none leaves it at its own answer.
         for (choice in listOf("Καμία.", "7", "", "Απάντηση 9", "85 ευρώ.", "2 ή 3")) {
@@ -316,6 +329,7 @@ class MnemosyneTest {
         // One that does not know it is helped by the others, or finds that they do not know it either.
         mind.says = { text -> if ("αριθμό της" in text) "3" else "Δεν το θυμάμαι από τις συνομιλίες μας." }
         assertEquals("Κάνει 85 ευρώ.", ask("Πόσο κάνει το ξενοδοχείο;").text)
+        assertEquals(listOf("second"), mnemosyne.council.value?.wrote)
         assertTrue(read(3), "\nΑπάντηση 1: Δεν το θυμάμαι από τις συνομιλίες μας.\n" in read(3))
         mind.says = { text -> if ("αριθμό της" in text) "1" else "Δεν το θυμάμαι από τις συνομιλίες μας." }
         assertEquals("Δεν το θυμάμαι από τις συνομιλίες μας.", ask("Πόσο κάνει το ξενοδοχείο;").text)

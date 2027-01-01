@@ -78,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whisperlm.app.domain.ChatMessage
 import com.whisperlm.app.domain.ChatRole
 import com.whisperlm.app.domain.Source
+import com.whisperlm.app.memory.Council
 import com.whisperlm.app.memory.Thinking
 import com.whisperlm.app.ml.llm.LlmState
 import com.whisperlm.app.ml.llm.LlmStats
@@ -127,6 +128,10 @@ data class OracleState(
     val chatModel: String? = null,
     val lastStats: LlmStats? = null,
     val memory: Memory? = null,
+    /** What the minds are called that think about the next question, and first the one in use. */
+    val minds: List<String> = emptyList(),
+    /** Who has thought about the last one. */
+    val council: Council? = null,
 )
 
 class OracleActions(
@@ -151,6 +156,8 @@ fun OracleScreen(model: OracleModel, openDialogue: (Long, Long) -> Unit, openWor
         chatModel = model.chatModel.collectAsStateWithLifecycle().value,
         lastStats = model.lastStats.collectAsStateWithLifecycle().value,
         memory = model.memory.collectAsStateWithLifecycle().value,
+        minds = model.minds.collectAsStateWithLifecycle().value,
+        council = model.council.collectAsStateWithLifecycle().value,
     )
     val actions = remember(model) {
         OracleActions(model::ask, model::again, model::stop, model::clear, model::prepare, model::dismissError, openDialogue, openWorkshop, record)
@@ -203,7 +210,7 @@ fun OracleContent(state: OracleState, actions: OracleActions) {
                     val thinking = exchange?.thinking
                     if (thinking != null) {
                         item(key = "answer to ${messages.last().id}", contentType = "answer") {
-                            Answer(thinking.text, live = true, thinking = thinking, sources = thinking.sources, last = true, busy = true, actions = actions)
+                            Answer(thinking.text, live = true, thinking = thinking, sources = thinking.sources, last = true, busy = true, council = null, actions = actions)
                         }
                     }
                     for (i in messages.indices.reversed()) {
@@ -214,7 +221,8 @@ fun OracleContent(state: OracleState, actions: OracleActions) {
                             // The same key as while it was spoken: it stays where it is and does not start again.
                             val question = messages.getOrNull(i - 1)?.takeIf { it.role == ChatRole.User }?.id
                             item(key = if (question != null) "answer to $question" else message.id, contentType = "answer") {
-                                Answer(message.text, live = false, thinking = null, sources = message.sources, last = i == messages.lastIndex, busy = state.busy, actions = actions)
+                                val last = i == messages.lastIndex
+                                Answer(message.text, live = false, thinking = null, sources = message.sources, last = last, busy = state.busy, council = state.council.takeIf { last }, actions = actions)
                             }
                         }
                     }
@@ -250,15 +258,24 @@ fun OracleContent(state: OracleState, actions: OracleActions) {
     }
 }
 
-private fun engineLine(state: OracleState): String = when {
-    state.chatModel == null -> " "
-    state.chatModel.isEmpty() -> "Απαντώ με αυτούσια αποσπάσματα"
-    else -> when (val engine = state.engine) {
-        is LlmState.Ready -> "${engine.model.name} · ${if (engine.model.onGpu) "κάρτα γραφικών" else "επεξεργαστής"}"
-        is LlmState.Waking -> "Ο νους ξυπνά… ${(engine.progress * 100).toInt()}%"
-        is LlmState.Tuning -> "Μετράω τις δυνάμεις του κινητού…"
-        is LlmState.Failed -> "Ο νους δεν ξύπνησε"
-        else -> "Ρώτα ό,τι έχει ειπωθεί"
+/** Who answers here. Of several only one is in the memory at a time, and not always the one that was chosen first: what counts is the choice. */
+private fun engineLine(state: OracleState): String {
+    val engine = state.engine
+    val ready = (engine as? LlmState.Ready)?.model
+    val first = state.minds.firstOrNull() ?: ready?.name
+    val about = state.minds.size < 2 || engine.who?.name == state.chatModel
+    return when {
+        state.chatModel == null -> " "
+        state.chatModel.isEmpty() -> "Απαντώ με αυτούσια αποσπάσματα"
+        engine is LlmState.Waking -> "Ο νους ξυπνά… ${(engine.progress * 100).toInt()}%"
+        engine is LlmState.Tuning -> "Μετράω τις δυνάμεις του κινητού…"
+        // Of one that only thinks along it is said when somebody asks: the others can do without it.
+        engine is LlmState.Failed && about -> "Ο νους δεν ξύπνησε"
+        first == null -> "Ρώτα ό,τι έχει ειπωθεί"
+        state.minds.size == 2 -> "$first και άλλος ένας"
+        state.minds.size > 2 -> "$first και άλλοι ${state.minds.size - 1}"
+        ready != null && (state.minds.isEmpty() || ready.file.name == state.chatModel) -> "$first · ${if (ready.onGpu) "κάρτα γραφικών" else "επεξεργαστής"}"
+        else -> first
     }
 }
 
@@ -360,7 +377,7 @@ private fun Question(text: String, modifier: Modifier) {
 }
 
 @Composable
-private fun Answer(text: String, live: Boolean, thinking: Thinking?, sources: List<Source>, last: Boolean, busy: Boolean, actions: OracleActions) {
+private fun Answer(text: String, live: Boolean, thinking: Thinking?, sources: List<Source>, last: Boolean, busy: Boolean, council: Council?, actions: OracleActions) {
     val messages = LocalMessages.current
     val clipboard = LocalClipboard.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -387,6 +404,7 @@ private fun Answer(text: String, live: Boolean, thinking: Thinking?, sources: Li
                 }
             }
         }
+        if (council != null && text.isNotBlank()) Text(inWords(council), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelSmall, color = Ink.Soft)
         if (thinking == null && text.isNotBlank()) {
             Row {
                 GlyphButton(
@@ -401,6 +419,12 @@ private fun Answer(text: String, live: Boolean, thinking: Thinking?, sources: Li
             }
         }
     }
+}
+
+/** Whoever has chosen several minds sees what has become of the choice. */
+private fun inWords(council: Council): String {
+    val wrote = council.wrote.joinToString(" και ") { "το $it" }
+    return if (council.minds.size < 2) "Απάντησε μόνο $wrote. Σε κουβεντούλα και σε γενικές ερωτήσεις δεν σκέφτονται όλοι." else "Σκέφτηκαν ${council.minds.joinToString(", ")}. Την απάντηση την έγραψε $wrote."
 }
 
 /** What is going on before the first word appears, in plain words and with the seconds it takes. */
@@ -418,7 +442,11 @@ private fun ThinkingCard(thinking: Thinking) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp).animateContentSize(spring(0.9f, 500f)), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             thinking.mind?.let { name ->
                 Text(
-                    if (thinking.deciding) "Το $name διαλέγει την πιο σωστή απάντηση" else "Νους ${thinking.turn} από τους ${thinking.minds} · $name",
+                    when {
+                        thinking.deciding -> "Το $name διαλέγει την πιο σωστή απάντηση"
+                        thinking.minds > 1 -> "Νους ${thinking.turn} από τους ${thinking.minds} · $name"
+                        else -> "Για αυτό φτάνει ένας: απαντά μόνο το $name"
+                    },
                     style = MaterialTheme.typography.labelMedium, color = Ink.PaleGold,
                 )
             }
@@ -534,8 +562,12 @@ private fun MindSheet(state: OracleState, onDismiss: () -> Unit, openWorkshop: (
     InkSheet(onDismiss) { close ->
         SheetTitle("Νοῦς", "Όλα γίνονται μέσα στο κινητό. Τίποτα δεν φεύγει από εδώ.")
         val model = (state.engine as? LlmState.Ready)?.model
+        if (state.minds.size > 1) {
+            Fact("Σε χρήση", state.minds.first())
+            Fact("Σκέφτονται μαζί", state.minds.drop(1).joinToString(", "))
+        }
         if (model != null) {
-            Fact("Μοντέλο", model.name)
+            Fact(if (state.minds.size > 1) "Στη μνήμη τώρα" else "Μοντέλο", model.name)
             Fact("Τύπος", model.description)
             Fact("Τρέχει σε", if (model.onGpu) "Κάρτα γραφικών (${model.device})" else "Επεξεργαστή, ${Format.count(model.threads, "πυρήνας", "πυρήνες")}")
             Fact("Μνήμη συζήτησης", "${Format.number(model.contextSize.toLong())} σύμβολα")

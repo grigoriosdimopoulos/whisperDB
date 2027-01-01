@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -73,11 +75,16 @@ sealed interface LlmState {
     /** No chat model has been chosen yet. */
     data object Missing : LlmState
     data object Asleep : LlmState
-    data class Waking(val progress: Float) : LlmState
+    data class Waking(val progress: Float, override val who: File? = null) : LlmState
     /** Finding out how this phone runs the model fastest. */
-    data object Tuning : LlmState
-    data class Ready(val model: LoadedModel) : LlmState
-    data class Failed(val reason: String) : LlmState
+    data class Tuning(override val who: File? = null) : LlmState
+    data class Ready(val model: LoadedModel) : LlmState {
+        override val who: File get() = model.file
+    }
+    data class Failed(val reason: String, override val who: File? = null) : LlmState
+
+    /** Which of the models this is about. */
+    val who: File? get() = null
 }
 
 sealed interface LlmEvent {
@@ -132,6 +139,10 @@ class LlmEngine @Inject constructor(
     private val _state = MutableStateFlow<LlmState>(LlmState.Asleep)
     override val state: StateFlow<LlmState> = _state
 
+    /** What is wrong with those that did not wake up or brought the app down, by the name of their file, until they do wake up. */
+    private val _troubles = MutableStateFlow<Map<String, String>>(emptyMap())
+    val troubles: StateFlow<Map<String, String>> = _troubles
+
     /** True while an answer is being made; everything else that needs the processor should wait. */
     private val _answering = MutableStateFlow(false)
     val answering: StateFlow<Boolean> = _answering
@@ -166,14 +177,20 @@ class LlmEngine @Inject constructor(
         if (lookedBack) return
         lookedBack = true
         val name = guard.lastDiedOf(CrashGuard.Work.Waking) ?: return
-        if (settings.spares(name)) {
+        val size = store.models.first().firstOrNull { it.kind == ModelKind.Chat && it.name == name }?.sizeBytes ?: 0
+        val next = if (settings.spares(name)) {
             hopeless = name
+            "Έγινε ξανά, μάλλον δεν του φτάνει η μνήμη αυτού του κινητού. Διάλεξε έναν μικρότερο."
         } else {
             settings.setSpares(name, true)
             // It is not as fast in that way.
             settings.setTuning(name, null)
+            if (light(size, phoneMemory(), true)) "Από εδώ και πέρα τον ανοίγω με τρόπο που θέλει λιγότερη μνήμη, αλλά αργεί περισσότερο." else "Αν ξαναγίνει, διάλεξε άλλον."
         }
+        _troubles.update { it + (name to "Όσο δούλευε, η εφαρμογή έκλεισε απότομα. $next") }
     }
+
+    private fun phoneMemory(): Long = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem
 
     override suspend fun hopeless(): String? = withContext(dispatcher) {
         // Whoever asks for an answer is not to wait here for the end of a measurement: by then this has been done.
@@ -198,6 +215,19 @@ class LlmEngine @Inject constructor(
         turn.withLock { unload() }
     }
 
+    /** Somebody has just chosen [who], or the one in use: it is opened and measured now, whatever has happened with it before. */
+    suspend fun open(who: File? = null): Boolean = withContext(dispatcher) {
+        visitors.incrementAndGet()
+        breakOffTest()
+        if (!_answering.value) stop()
+        turn.withLock {
+            ensureLoaded(measure = true, who = who).also {
+                // It is given another chance, and that lasts as long as it does not bring the app down again.
+                if (it && loaded?.file?.name == hopeless) hopeless = null
+            }
+        }.also { if (it) measureWhenQuiet() }
+    }
+
     /** The active model was changed or removed. */
     suspend fun reload(): Boolean = withContext(dispatcher) {
         breakOffTest()
@@ -220,7 +250,7 @@ class LlmEngine @Inject constructor(
                 // One model in the memory is enough.
                 unload()
                 _testingGpu.value = true
-                _state.value = LlmState.Tuning
+                _state.value = LlmState.Tuning(file)
                 try {
                     // Stays like this if the driver takes the whole phone down.
                     settings.setTuning(file.name, before.copy(gpu = Tuning.GpuResult.Crashed).serialize())
@@ -248,8 +278,9 @@ class LlmEngine @Inject constructor(
             if (keepAlive.busy.value || _answering.value || file == null) return@launch
             if (loaded?.tuning == null) turn.withLock { if (loaded?.file == file && ensureLoaded(measure = true, who = file)) readBeginning() }
             val now = loaded?.takeIf { it.file == file } ?: return@launch
-            // What does not fit into the memory of the phone does not fit into that of its graphics processor either: it is the same.
-            if (now.tuning?.gpu == Tuning.GpuResult.Untested && !now.light && settings.current().gpu == GpuMode.Auto) testGpu(file)
+            // The graphics processor takes its memory from that of the phone, and does not give it back while it works. With a large
+            // model that is not tried unasked: whoever has just chosen it wants to ask it something, and not to wait for minutes.
+            if (now.tuning?.gpu == Tuning.GpuResult.Untested && !now.light && file.length() <= phoneMemory() / 4 && settings.current().gpu == GpuMode.Auto) testGpu(file)
         }
     }
 
@@ -389,12 +420,12 @@ class LlmEngine @Inject constructor(
         if (loaded?.file != file) {
             unload()
             if (!runtime.available) {
-                _state.value = LlmState.Failed("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
+                fail(file, "Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
                 return false
             }
             lookBack()
             if (guard.begin(CrashGuard.Work.Waking, file.name) >= CrashGuard.ENOUGH && !asked) {
-                _state.value = LlmState.Failed("Αυτός ο νους έκλεισε απότομα την εφαρμογή δύο φορές. Διάλεξε ένα μικρότερο μοντέλο στο Ἐργαστήριον, ή ρώτα κάτι για να ξαναδοκιμάσω.")
+                fail(file, "Αυτός ο νους έκλεισε απότομα την εφαρμογή δύο φορές. Διάλεξε ένα μικρότερο μοντέλο στο Ἐργαστήριον, ή ρώτα κάτι για να ξαναδοκιμάσω.")
                 return false
             }
             distrustGpuAfterCrash()
@@ -405,14 +436,20 @@ class LlmEngine @Inject constructor(
 
         // While a recording is being written down, a measurement would only show how busy the phone is.
         if (measure && loaded?.tuning == null && !keepAlive.busy.value) {
-            _state.value = LlmState.Tuning
+            _state.value = LlmState.Tuning(file)
             tuneThreads(file)?.let { found ->
                 settings.setTuning(file.name, found.serialize())
                 loaded = loaded?.copy(tuning = found, threads = found.threads)
             }
         }
+        _troubles.update { it - file.name }
         _state.value = LlmState.Ready(loaded!!)
         return true
+    }
+
+    private fun fail(file: File, reason: String) {
+        _troubles.update { it + (file.name to reason) }
+        _state.value = LlmState.Failed(reason, file)
     }
 
     /** The test was passed, and still the app went down with a model on the graphics processor. */
@@ -424,9 +461,8 @@ class LlmEngine @Inject constructor(
     }
 
     private suspend fun load(file: File, tuning: Tuning?, gpu: Boolean): Boolean {
-        _state.value = LlmState.Waking(0f)
-        val memory = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem
-        val light = !gpu && light(file.length(), memory, settings.spares(file.name))
+        _state.value = LlmState.Waking(0f, file)
+        val light = !gpu && light(file.length(), phoneMemory(), settings.spares(file.name))
         if (gpu) settings.setGpuInUse(file.name)
         // Without room for the word list it still answers, only with a made-up word now and then.
         val words = runCatching { files.lexicon() }.getOrDefault(emptyList())
@@ -434,7 +470,7 @@ class LlmEngine @Inject constructor(
             file.path.toByteArray(), CONTEXT_SIZE, tuning?.threads ?: 0, tuning?.threadsBatch ?: 0, gpu, light, words.joined(),
             object : LlamaNative.LoadListener {
                 override fun onProgress(fraction: Float): Boolean {
-                    _state.value = LlmState.Waking(fraction)
+                    _state.value = LlmState.Waking(fraction, file)
                     return true
                 }
             },
@@ -442,7 +478,7 @@ class LlmEngine @Inject constructor(
         if (error != null) {
             guard.end(CrashGuard.Work.Waking)
             loaded = null
-            _state.value = LlmState.Failed(explain(error))
+            fail(file, explain(error))
             return false
         }
         val (name, description, device) = String(LlamaNative.nativeInfoText(), Charsets.UTF_8).split('\n')

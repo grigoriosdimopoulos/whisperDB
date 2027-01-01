@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,9 @@ data class WorkshopState(
     val notes: Map<String, EarNote> = emptyMap(),
     /** The hearing model that is being tried right now. */
     val trying: Trying? = null,
+    /** What is wrong with a mind, and how fast each of them is here, by the name of its file. */
+    val troubles: Map<String, String> = emptyMap(),
+    val paces: Map<String, Tuning> = emptyMap(),
 )
 
 class WorkshopActions(
@@ -97,7 +101,7 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit) {
         model.engine.collectAsStateWithLifecycle().value, model.testingGpu.collectAsStateWithLifecycle().value, model.tuning.collectAsStateWithLifecycle().value,
         model.processor.collectAsStateWithLifecycle().value, model.room.collectAsStateWithLifecycle().value, model.listening.collectAsStateWithLifecycle().value,
         model.dull.collectAsStateWithLifecycle().value.size, model.again.collectAsStateWithLifecycle().value, model.notes.collectAsStateWithLifecycle().value,
-        model.trying.collectAsStateWithLifecycle().value,
+        model.trying.collectAsStateWithLifecycle().value, model.troubles.collectAsStateWithLifecycle().value, model.paces.collectAsStateWithLifecycle().value,
     )
     val actions = remember(model) {
         WorkshopActions(back, model::cancelImport, model::dismissImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough)
@@ -118,22 +122,27 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
             SectionTitle("ΕΡΓΑΣΤΗΡΙΟΝ", "Εδώ φτιάχνονται οι αισθήσεις και ο νους")
         }
         val all = state.models ?: return@Column
+        // Under which heading a file was asked for last: there the person looks for what becomes of it. What came in another way is told at the top.
+        var asked by rememberSaveable { mutableStateOf<ModelKind?>(null) }
+        fun from(kind: ModelKind) = models.picking { asked = kind; models.pick() }
         Column(Modifier.widthIn(max = 640.dp).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ImportCard(state.importing, actions.cancelImport, actions.dismissImport)
+            if (asked == null) ImportCard(state.importing, actions.cancelImport, actions.dismissImport)
 
             Heading(Glyphs.Ear, "Ἀκοή", "Το μοντέλο που γράφει όσα ακούω", Ink.Teal)
             val dull = Ear.of(all, state.settings?.language ?: "el") == Ear.Dull && all.none { it.sharp }
             ModelSection(
-                ModelKind.Speech, all, copying, models, dull, state.notes, state.trying, occupied = copying || state.listening || state.testingGpu,
+                ModelKind.Speech, all, copying, from(ModelKind.Speech), dull, state.notes, state.trying, occupied = copying || state.listening || state.testingGpu,
                 foreign = (state.settings?.language ?: "el") !in Recommended.SHARP_LANGUAGES, council = state.settings?.council.orEmpty(), judges = state.settings?.judges == true,
-            )
+            ) { if (asked == ModelKind.Speech) ImportCard(state.importing, actions.cancelImport, actions.dismissImport, ModelKind.Speech) }
             val rehearing = state.takeIf { it.dull > 0 || it.again > 0 }
             val lastRehearing = lastOf(rehearing)
             AnimatedVisibility(rehearing != null) { lastRehearing?.let { Rehearing(it, actions) } }
 
             Heading(Glyphs.Mind, "Νοῦς", "Το μοντέλο που σκέφτεται και απαντά")
-            EngineCard(state)
-            ModelSection(ModelKind.Chat, all, copying, models, council = state.settings?.minds.orEmpty())
+            EngineCard(state, inRows = true)
+            ModelSection(
+                ModelKind.Chat, all, copying, from(ModelKind.Chat), council = state.settings?.minds.orEmpty(), engine = state.engine, troubles = state.troubles, paces = state.paces,
+            ) { if (asked == ModelKind.Chat) ImportCard(state.importing, actions.cancelImport, actions.dismissImport, ModelKind.Chat) }
 
             Heading(Glyphs.Language, "Γλῶσσα", "Σε ποια γλώσσα μιλάτε συνήθως;", Ink.Violet)
             Languages(state.settings?.language ?: "el", actions.setLanguage)
@@ -205,12 +214,17 @@ const val POOR_GREEK = "Αυτός ο νους δεν ξέρει καλά ελλ
 
 private class Notice(val title: String, val text: String, /** Something is being done, and will be over soon. */ val working: Boolean)
 
-/** What the mind is doing while it is being set up, and what is wrong with it. */
+/**
+ * What the mind is doing while it is being set up, and what is wrong with it.
+ *
+ * @param inRows the rows of the models below say themselves which of them is being opened, and which did not open
+ */
 @Composable
-fun EngineCard(state: WorkshopState) {
+fun EngineCard(state: WorkshopState, inRows: Boolean = false) {
     val engine = state.engine
     val notice = when {
         state.testingGpu -> Notice("Δοκιμάζω την κάρτα γραφικών", "Μπορεί να πάρει ένα με δύο λεπτά, και γίνεται μία φορά.", true)
+        inRows && engine !is LlmState.Ready -> null
         engine is LlmState.Waking -> Notice("Ο νους ξυπνά… ${(engine.progress * 100).toInt()}%", "Φορτώνω το μοντέλο.", true)
         engine is LlmState.Tuning -> Notice("Μετράω τις δυνάμεις του κινητού", "Βρίσκω με πόσους πυρήνες γράφει πιο γρήγορα.", true)
         engine is LlmState.Failed -> Notice("Ο νους δεν ξύπνησε", engine.reason, false)
@@ -311,7 +325,7 @@ private fun Power(name: String, detail: String, chosen: Boolean, reads: Float?, 
     }
 }
 
-private fun number(perSecond: Float) = String.format(Locale.forLanguageTag("el"), if (perSecond < 20) "%.1f" else "%.0f", perSecond)
+internal fun number(perSecond: Float): String = String.format(Locale.forLanguageTag("el"), if (perSecond < 20) "%.1f" else "%.0f", perSecond)
 
 private val COMMON = listOf("el" to "Ελληνικά", "" to "Βρες την εσύ", "en" to "Αγγλικά")
 private val OTHERS = listOf(

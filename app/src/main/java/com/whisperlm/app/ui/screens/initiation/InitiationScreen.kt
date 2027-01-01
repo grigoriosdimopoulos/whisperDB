@@ -119,6 +119,7 @@ fun InitiationScreen(model: InitiationModel, workshop: WorkshopModel) {
         workshop.models.collectAsStateWithLifecycle().value, workshop.importing.collectAsStateWithLifecycle().value,
         engine = workshop.engine.collectAsStateWithLifecycle().value, testingGpu = workshop.testingGpu.collectAsStateWithLifecycle().value,
         notes = workshop.notes.collectAsStateWithLifecycle().value, trying = workshop.trying.collectAsStateWithLifecycle().value,
+        troubles = workshop.troubles.collectAsStateWithLifecycle().value, paces = workshop.paces.collectAsStateWithLifecycle().value,
     )
     val actions = remember(model, workshop) {
         InitiationActions(
@@ -248,13 +249,20 @@ private fun Senses(state: WorkshopState, models: ModelActions, actions: Initiati
             "ΑΚΟΗ ΚΑΙ ΝΟΥΣ", "Δύο μοντέλα, μία φορά",
             "Για να μη χρειάζομαι ποτέ διαδίκτυο, τα κατεβάζει ο περιηγητής σου και μου τα δίνεις ως αρχεία. Μπορείς να διαλέξεις και τα δύο μαζί.",
         )
+        // Under which heading a file was asked for last: there the person looks for what becomes of it.
+        var asked by rememberSaveable { mutableStateOf<ModelKind?>(null) }
+        fun from(kind: ModelKind) = models.picking { asked = kind; models.pick() }
         Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ImportCard(state.importing, actions.cancelImport, actions.dismissImport)
-            EngineCard(state)
+            if (asked == null) ImportCard(state.importing, actions.cancelImport, actions.dismissImport)
             Heading(Glyphs.Ear, "Ἀκοή", "Το μοντέλο που γράφει όσα ακούω", Ink.Teal)
-            ModelSection(ModelKind.Speech, own, copying, models, notes = state.notes, trying = state.trying)
+            ModelSection(ModelKind.Speech, own, copying, from(ModelKind.Speech), notes = state.notes, trying = state.trying) {
+                if (asked == ModelKind.Speech) ImportCard(state.importing, actions.cancelImport, actions.dismissImport, ModelKind.Speech)
+            }
             Heading(Glyphs.Mind, "Νοῦς", "Το μοντέλο που σκέφτεται και απαντά")
-            ModelSection(ModelKind.Chat, own, copying, models)
+            EngineCard(state, inRows = true)
+            ModelSection(ModelKind.Chat, own, copying, from(ModelKind.Chat), engine = state.engine, troubles = state.troubles, paces = state.paces) {
+                if (asked == ModelKind.Chat) ImportCard(state.importing, actions.cancelImport, actions.dismissImport, ModelKind.Chat)
+            }
         }
     }
 }

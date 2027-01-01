@@ -78,7 +78,6 @@ object Glyphs {
     val Eye = glyph("eye", "M2.8,12 C5,7.9 8.2,5.8 12,5.8 C15.8,5.8 19,7.9 21.2,12 C19,16.1 15.8,18.2 12,18.2 C8.2,18.2 5,16.1 2.8,12 Z", ring(12f, 12f, 3f))
     val Info = glyph("info", ring(12f, 12f, 8.3f), "M12,11.2 V16.4", fill = dot(12f, 7.9f, 1.05f))
     val Next = glyph("next", "M9.2,5.6 L15.6,12 L9.2,18.4")
-    val Down = glyph("down", "M5.6,9.2 L12,15.6 L18.4,9.2")
     val Warning = glyph("warning", "M12,4.2 L20.6,19.4 H3.4 Z", "M12,10 V14", fill = dot(12f, 16.7f, 1f))
     val Voice = glyph("voice", "M4,10.4 V13.6", "M8,7.4 V16.6", "M12,4 V20", "M16,7.4 V16.6", "M20,10.4 V13.6")
     val Text = glyph("text", "M4.6,6.4 H19.4", "M4.6,11.2 H19.4", "M4.6,16 H13.4")

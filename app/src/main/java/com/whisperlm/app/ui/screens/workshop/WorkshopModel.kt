@@ -75,6 +75,18 @@ class WorkshopModel @Inject constructor(
     val engine: StateFlow<LlmState> = llm.state
     val testingGpu: StateFlow<Boolean> = llm.testingGpu
 
+    /** What is wrong with a mind, by the name of its file. */
+    val troubles: StateFlow<Map<String, String>> = llm.troubles
+
+    /** How fast each mind is on this phone, by the name of its file. */
+    val paces: StateFlow<Map<String, Tuning>> = settings.tunings.map { all -> all.mapNotNull { (name, text) -> Tuning.parse(text)?.takeIf { it.measured }?.let { name to it } }.toMap() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    init {
+        // If the app came to a bad end with one of them, its row says so.
+        viewModelScope.launch { llm.hopeless() }
+    }
+
     /** The hearing model that is being tried right now. */
     val trying: StateFlow<Trying?> = tryout.running
 
@@ -117,11 +129,11 @@ class WorkshopModel @Inject constructor(
     fun cancelImport() = importer.cancel()
     fun dismissImport() = importer.dismiss()
 
+    /** A mind is opened at once, also when it is the one in use already: whoever touches it wants to see that it works. */
     fun activate(model: ModelFile) {
-        if (model.active) return
         viewModelScope.launch {
-            store.activate(model.kind, model.name)
-            if (model.kind == ModelKind.Chat) llm.reload()
+            if (!model.active) store.activate(model.kind, model.name)
+            if (model.kind == ModelKind.Chat) llm.open(model.file)
         }
     }
 
@@ -129,11 +141,11 @@ class WorkshopModel @Inject constructor(
         viewModelScope.launch { settings.setCouncil(model.name, listens) }
     }
 
-    /** Wakes it up at once: whether it opens on this phone is better known now than in the middle of a question. */
+    /** Opens it at once: whether it works on this phone is better known now than in the middle of a question. */
     fun thinkAlong(model: ModelFile, thinks: Boolean) {
         viewModelScope.launch {
             settings.setMind(model.name, thinks)
-            if (thinks) llm.wakeUp(who = model.file)
+            if (thinks) llm.open(model.file)
         }
     }
 

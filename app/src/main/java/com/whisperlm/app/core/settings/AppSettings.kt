@@ -89,6 +89,11 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
     fun observeTuning(model: String): Flow<String?> =
         context.store.data.map { it[stringPreferencesKey("tuning:$model")] }.distinctUntilChanged()
 
+    /** Those of all models, by the names of their files. */
+    val tunings: Flow<Map<String, String>> = context.store.data.map { all ->
+        all.asMap().entries.filter { it.key.name.startsWith("tuning:") }.associate { it.key.name.removePrefix("tuning:") to it.value.toString() }
+    }.distinctUntilChanged()
+
     suspend fun setTuning(model: String, value: String?) = write {
         val key = stringPreferencesKey("tuning:$model")
         if (value == null) it.remove(key) else it[key] = value
