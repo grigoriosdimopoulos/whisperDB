@@ -467,7 +467,9 @@ class Mnemosyne @Inject constructor(
 
     private suspend fun reader(history: List<ChatMessage>): Reader {
         val prompt = prompt()
-        val charsPerToken = prompt.system.content.length.toFloat() / llm.countTokens(prompt.system.content).coerceAtLeast(1)
+        // Nobody counts when the model has been taken away just now, because somebody has chosen another one. Then the usual number has to do.
+        val tokens = llm.countTokens(prompt.system.content)
+        val charsPerToken = if (tokens > 0) prompt.system.content.length.toFloat() / tokens else USUAL_CHARS_PER_TOKEN
         val model = (llm.state.value as? LlmState.Ready)?.model
         // Reading should take a few seconds, not a minute: slower phones get to read less.
         val speed = model?.tuning?.let { if (it.gpuWins) it.gpuPromptSpeed else it.promptSpeed } ?: 60f
@@ -548,6 +550,7 @@ class Mnemosyne @Inject constructor(
         const val SUMMARY_SECONDS = 25f
         const val PATIENCE_SECONDS = 240f
         const val MIN_TOKENS = 450f
+        const val USUAL_CHARS_PER_TOKEN = 2f
         const val MAX_EXCERPT_TOKENS = 1800f
         const val MAX_SUMMARY_TOKENS = 2600f
 

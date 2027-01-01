@@ -16,6 +16,7 @@ import com.whisperlm.app.ml.gpu.GpuProbe
 import com.whisperlm.app.ml.joined
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.processing.KeepAlive
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -119,7 +120,9 @@ data class LlmStats(
 }
 
 /** A mind that somebody has chosen was opened, or could not be. */
-data class Opened(val file: File, val works: Boolean)
+data class Opened(val file: File, val works: Boolean) {
+    fun inWords(): String = "Το ${Recommended.title(file.name, file.length())} " + if (works) "άνοιξε και είναι έτοιμο" else "δεν άνοιξε"
+}
 
 /**
  * The chat model. Everything that touches it runs on one thread of its own and
@@ -159,6 +162,9 @@ class LlmEngine @Inject constructor(
 
     /** Counts how often somebody was chosen, see [open]. */
     private val choices = AtomicInteger()
+
+    /** The one that is to be deleted, see [letGo]. */
+    @Volatile private var unwanted: File? = null
 
     /** What came of the last one that was chosen, as soon as it is known. */
     private val _opened = MutableSharedFlow<Opened>(extraBufferCapacity = 4)
@@ -206,7 +212,9 @@ class LlmEngine @Inject constructor(
             settings.setSpares(name, true)
             // It is not as fast in that way.
             settings.setTuning(name, null)
-            if (light(size, phoneMemory(), true)) "Από εδώ και πέρα τον ανοίγω με τρόπο που θέλει λιγότερη μνήμη, αλλά αργεί περισσότερο." else "Αν ξαναγίνει, διάλεξε άλλον."
+            // This end is told and counted. Otherwise the next start would find it once more and call it a second one, although nothing was opened in between.
+            guard.begin(CrashGuard.Work.Waking, name)
+            if (light(size, phoneMemory(), true) && !light(size, phoneMemory(), false)) "Από εδώ και πέρα τον ανοίγω με τρόπο που θέλει λιγότερη μνήμη, αλλά αργεί περισσότερο." else "Αν ξαναγίνει, διάλεξε άλλον."
         }
         _troubles.update { it + (name to "Όσο δούλευε, η εφαρμογή έκλεισε απότομα. $next") }
     }
@@ -270,13 +278,34 @@ class LlmEngine @Inject constructor(
         }
     }
 
-    /** The active model was changed or removed. */
+    /** The way in which the model in use is opened was changed. False also when another one has been chosen meanwhile, which comes next. */
     suspend fun reload(): Boolean = withContext(dispatcher) {
         breakOffTest()
         if (!_answering.value) stop()
         turn.withLock {
             unload()
-            ensureLoaded(measure = true).also { if (it) readBeginning() }
+            (ensureLoaded(measure = true) && _waiting.value == null).also { if (it) readBeginning() }
+        }
+    }
+
+    /**
+     * Somebody is about to delete [file]. Whatever is going on with it ends now, also when it is only being opened, and it is not
+     * called one that did not open. Afterwards nothing reads from it any more.
+     */
+    suspend fun letGo(file: File) {
+        // Whoever has chosen it does not want it any more. Another one that was chosen after it still comes.
+        if (_waiting.value == file || _waiting.value == null && _state.value.who == file) {
+            choices.incrementAndGet()
+            _waiting.value = null
+        }
+        // While it only waits for its turn, somebody else may be answering.
+        if (loaded?.file != file && _state.value.who != file) return
+        unwanted = file
+        try {
+            stop()
+            sleep()
+        } finally {
+            unwanted = null
         }
     }
 
@@ -494,8 +523,8 @@ class LlmEngine @Inject constructor(
         return true
     }
 
-    /** Another one has been chosen in the place of this one. */
-    private fun outdone(file: File): Boolean = _waiting.value.let { it != null && it != file }
+    /** Another one has been chosen in the place of this one, or this one is to be deleted. */
+    private fun outdone(file: File): Boolean = file == unwanted || _waiting.value.let { it != null && it != file }
 
     private fun fail(file: File, reason: String) {
         _troubles.update { it + (file.name to reason) }

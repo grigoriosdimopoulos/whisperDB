@@ -120,7 +120,7 @@ fun InitiationScreen(model: InitiationModel, workshop: WorkshopModel) {
         engine = workshop.engine.collectAsStateWithLifecycle().value, testingGpu = workshop.testingGpu.collectAsStateWithLifecycle().value,
         notes = workshop.notes.collectAsStateWithLifecycle().value, trying = workshop.trying.collectAsStateWithLifecycle().value,
         troubles = workshop.troubles.collectAsStateWithLifecycle().value, paces = workshop.paces.collectAsStateWithLifecycle().value,
-        waiting = workshop.waiting.collectAsStateWithLifecycle().value,
+        waiting = workshop.waiting.collectAsStateWithLifecycle().value, hurts = workshop.hurts.collectAsStateWithLifecycle().value,
     )
     val actions = remember(model, workshop) {
         InitiationActions(
@@ -262,7 +262,9 @@ private fun Senses(state: WorkshopState, models: ModelActions, actions: Initiati
             ModelSection(ModelKind.Speech, own, state.coming, from(ModelKind.Speech), notes = state.notes, trying = state.trying) { News(ModelKind.Speech) }
             Heading(Glyphs.Mind, "Νοῦς", "Το μοντέλο που σκέφτεται και απαντά")
             EngineCard(state, inRows = true)
-            ModelSection(ModelKind.Chat, own, state.coming, from(ModelKind.Chat), engine = state.engine, troubles = state.troubles, paces = state.paces, waiting = state.waiting) { News(ModelKind.Chat) }
+            ModelSection(
+                ModelKind.Chat, own, state.coming, from(ModelKind.Chat), engine = state.engine, troubles = state.troubles, paces = state.paces, waiting = state.waiting, hurts = state.hurts,
+            ) { News(ModelKind.Chat) }
         }
     }
 }

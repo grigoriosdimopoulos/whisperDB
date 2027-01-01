@@ -2,6 +2,7 @@ package com.whisperlm.app
 
 import android.app.Application
 import android.os.Build
+import com.whisperlm.app.core.Notifications
 import com.whisperlm.app.core.di.AppScope
 import com.whisperlm.app.data.DialogueRepository
 import com.whisperlm.app.memory.Mnemosyne
@@ -11,6 +12,9 @@ import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.processing.Processor
 import com.whisperlm.app.processing.Tryout
+import com.whisperlm.app.ui.SEE_WORKSHOP
+import com.whisperlm.app.ui.navigation.Places
+import com.whisperlm.app.ui.navigation.Tab
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import java.io.File
@@ -29,6 +33,7 @@ class MnemeApp : Application() {
     @Inject lateinit var llm: Lazy<LlmEngine>
     @Inject lateinit var importer: Lazy<ModelImporter>
     @Inject lateinit var tryout: Lazy<Tryout>
+    @Inject lateinit var notifications: Lazy<Notifications>
 
     private val isMain: Boolean by lazy { if (Build.VERSION.SDK_INT >= 28) getProcessName() == packageName else !File("/proc/self/cmdline").readText().contains(":gpu") }
 
@@ -56,6 +61,13 @@ class MnemeApp : Application() {
             }
         }
         scope.get().launch { tryout.get().secondChances() }
+        // Gigabytes take a while. Whoever has left the app meanwhile hears how it ended.
+        scope.get().launch {
+            importer.get().state.collect { news -> if (news != null && news.brief.isNotEmpty()) notifications.get().model(news.brief, SEE_WORKSHOP, Places.WORKSHOP) }
+        }
+        scope.get().launch {
+            llm.get().opened.collect { notifications.get().model(it.inWords(), if (it.works) "Ρώτα το κάτι." else SEE_WORKSHOP, if (it.works) Tab.Oracle.route else Places.WORKSHOP) }
+        }
     }
 
     @Suppress("OVERRIDE_DEPRECATION")

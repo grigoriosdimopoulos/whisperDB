@@ -88,6 +88,8 @@ data class WorkshopState(
     val paces: Map<String, Tuning> = emptyMap(),
     /** The file of the mind that has been chosen and has to wait for its turn. */
     val waiting: String? = null,
+    /** What is wrong with the file of a mind itself, by its name: another download may mend it. */
+    val hurts: Map<String, String> = emptyMap(),
 ) {
     /** What to call the file that is being copied into the app. */
     val coming: String? get() = importing?.takeIf { it.copying }?.name
@@ -117,7 +119,7 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit, ask: () -> Unit) {
         model.processor.collectAsStateWithLifecycle().value, model.room.collectAsStateWithLifecycle().value, model.listening.collectAsStateWithLifecycle().value,
         model.dull.collectAsStateWithLifecycle().value.size, model.again.collectAsStateWithLifecycle().value, model.notes.collectAsStateWithLifecycle().value,
         model.trying.collectAsStateWithLifecycle().value, model.troubles.collectAsStateWithLifecycle().value, model.paces.collectAsStateWithLifecycle().value,
-        model.waiting.collectAsStateWithLifecycle().value,
+        model.waiting.collectAsStateWithLifecycle().value, model.hurts.collectAsStateWithLifecycle().value,
     )
     val context = LocalContext.current
     val messages = LocalMessages.current
@@ -169,7 +171,7 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
             EngineCard(state, inRows = true)
             ModelSection(
                 ModelKind.Chat, all, state.coming, from(ModelKind.Chat), council = state.settings?.minds.orEmpty(), engine = state.engine, troubles = state.troubles, paces = state.paces,
-                waiting = state.waiting,
+                waiting = state.waiting, hurts = state.hurts,
             ) { News(ModelKind.Chat) }
 
             Heading(Glyphs.Language, "Γλῶσσα", "Σε ποια γλώσσα μιλάτε συνήθως;", Ink.Violet)

@@ -25,6 +25,7 @@ import com.whisperlm.app.ml.models.ModelImporter
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.models.Recommended
+import com.whisperlm.app.ml.models.damaged
 import com.whisperlm.app.processing.KeepAlive
 import com.whisperlm.app.processing.Processor
 import com.whisperlm.app.processing.Trying
@@ -91,6 +92,10 @@ class WorkshopModel @Inject constructor(
     /** The file of the mind that has been chosen and waits until what is going on now is finished. */
     val waiting: StateFlow<String?> = llm.waiting.map { it?.name }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** The minds whose file was damaged on its way to the phone, by its name: what to say about it. */
+    val hurts: StateFlow<Map<String, String>> = settings.hurts.map { all -> all.mapValues { (_, wrong) -> "Το αρχείο του ${damaged(wrong.first, wrong.second)}" } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
     /** How fast each mind is on this phone, by the name of its file. */
     val paces: StateFlow<Map<String, Tuning>> = settings.tunings.map { all -> all.mapNotNull { (name, text) -> Tuning.parse(text)?.takeIf { it.measured }?.let { name to it } }.toMap() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
@@ -138,7 +143,8 @@ class WorkshopModel @Inject constructor(
         viewModelScope.launch { listener.enough() }
     }
 
-    fun add(uris: List<Uri>) = importer.add(uris)
+    /** @return what to say at once, null when the page says it */
+    fun add(uris: List<Uri>): String? = importer.add(uris)
     fun cancelImport() = importer.cancel()
     fun dismissImport() = importer.dismiss()
 
@@ -170,14 +176,13 @@ class WorkshopModel @Inject constructor(
         tryout.start(model)
     }
 
+    /** Also when somebody leaves the page right after they have said so. */
     fun delete(model: ModelFile) {
-        viewModelScope.launch {
-            // Nothing may still be reading from the file.
-            if (model.kind == ModelKind.Chat && (model.active || (llm.state.value as? LlmState.Ready)?.model?.file == model.file)) {
-                llm.stop()
-                llm.sleep()
-            }
+        app.launch {
+            if (model.kind == ModelKind.Chat) llm.letGo(model.file)
             store.delete(model)
+            // The news of its arrival would say that it is here, and that its file in the downloads, now the only one, is not needed.
+            if (importer.state.value?.let { it.error == null && it.model?.file == model.file } == true) importer.dismiss()
         }
     }
 
@@ -209,14 +214,14 @@ class WorkshopModel @Inject constructor(
     suspend fun details(): String = withContext(Dispatchers.Default) {
         val all = store.models.first()
         val own = all.joinToString("\n") { "${if (it.active) "* " else "  "}${it.name}, ${it.sizeBytes} bytes" }
-        val troubles = llm.troubles.value.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+        val troubles = (llm.troubles.value.entries + settings.hurts.first().mapValues { (_, wrong) -> "λάθος ${wrong.first} από ${wrong.second} κομμάτια" }.entries).joinToString("\n") { "${it.key}: ${it.value}" }
         listOf(runtime.described(), "Ελεύθερος χώρος ${ModelStore.gigabytes(store.free)}", own, troubles, "Τελευταίο κλείσιμο: ${guard.lastEnd()}", journal.lines().joinToString("\n"))
             .filter { it.isNotBlank() }.joinToString("\n")
     }
 
-    /** Good news that somebody has read on this page is not told once more on the next visit. */
+    /** Good news that somebody has read on this page is not told once more on the next visit, and bad news not at the next start of the app. */
     override fun onCleared() {
         val news = importer.state.value
-        if (news?.arrived == true && (news.model?.kind != ModelKind.Chat || llm.state.value is LlmState.Ready)) importer.dismiss()
+        if (news?.arrived == true && (news.model?.kind != ModelKind.Chat || llm.state.value is LlmState.Ready)) importer.dismiss() else if (news?.error != null) importer.read()
     }
 }

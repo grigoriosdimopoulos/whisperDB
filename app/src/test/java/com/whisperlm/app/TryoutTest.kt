@@ -80,11 +80,11 @@ class TryoutTest {
     @After fun stop() = scope.cancel()
 
     /** Every start of the app has a new one. */
-    private fun tryout(importer: ModelImporter = importer()): Tryout {
+    private fun tryout(): Tryout {
         val runtime = NativeRuntime(context, files)
         val guard = CrashGuard(context)
         val llm = LlmEngine(context, runtime, store, files, settings, GpuProbe(context), keepAlive, guard, awake, Journal(context))
-        return Tryout(context, scope, WhisperEngine(runtime, store, files, notes), llm, importer, store, settings, notes, files, keepAlive, guard, runtime)
+        return Tryout(context, scope, WhisperEngine(runtime, store, files, notes), llm, store, settings, notes, files, keepAlive, guard, runtime)
     }
 
     private fun importer() = ModelImporter(context, store, keepAlive, CrashGuard(context), Journal(context), scope)
@@ -92,14 +92,12 @@ class TryoutTest {
     /** A Whisper model of this [name] whose copy into the app does not end before somebody says so. */
     private fun slowly(name: String, until: CountDownLatch): Uri {
         val uri = Uri.parse("content://chosen.test/$name")
-        val whisper = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN).putInt(0x67676d6c).putInt(51_866).array()
-        var opened = 0
+        val whisper = ByteBuffer.allocate(20_000).order(ByteOrder.LITTLE_ENDIAN).putInt(0x67676d6c).putInt(51_866).array()
         shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
-            // The first look tells what kind of file it is. The copy comes after it.
-            val copy = opened++ > 0
             object : ByteArrayInputStream(whisper) {
                 override fun read(b: ByteArray, off: Int, len: Int): Int {
-                    if (copy) until.await()
+                    // The beginning tells what kind of file it is. The copy goes on from there.
+                    if (pos >= 8_192) until.await()
                     return super.read(b, off, len)
                 }
             }
@@ -251,7 +249,7 @@ class TryoutTest {
     @Test fun whoLeftWhileAnotherFileWasCopiedIsWaitedForOnceMore() = runBlocking {
         bring("a.bin", "b.bin")
         val importer = importer()
-        val tryout = tryout(importer)
+        val tryout = tryout()
         val model = ear("b.bin")
         onScreen(true)
         // The next file is on its way while this one is welcomed. A trial next to the copy would say little about its pace.
@@ -414,6 +412,8 @@ class TryoutTest {
         settings.setWhisperModel("a.bin")
         tryout.where({ wrote("άλλα λόγια") })
         withTimeout(30_000) { tryout.secondChances() }
+        // It is told on another thread.
+        withTimeout(5_000) { while (back.isEmpty()) delay(20) }
         assertEquals(model.name to listOf(model.name to true), inUse() to back)
 
         // This version knows for whom the other one stands in.

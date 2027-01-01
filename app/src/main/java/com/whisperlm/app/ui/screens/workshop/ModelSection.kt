@@ -23,9 +23,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -49,11 +54,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.whisperlm.app.core.settings.EarNote
 import com.whisperlm.app.domain.Trial
@@ -107,16 +114,20 @@ class ModelActions(
     fun picking(pick: () -> Unit) = ModelActions(pick, download, activate, delete, tryOut, listenAlong, judge, thinkAlong)
 }
 
-/** The file picker and the way to the browser, for every place where models are chosen. */
+/**
+ * The file picker and the way to the browser, for every place where models are chosen.
+ *
+ * @param add takes what has been chosen, and answers with what is to be said at once
+ */
 @Composable
 fun rememberModelActions(
-    add: (List<Uri>) -> Unit, activate: (ModelFile) -> Unit, delete: (ModelFile) -> Unit, tryOut: ((ModelFile) -> Unit)? = null,
+    add: (List<Uri>) -> String?, activate: (ModelFile) -> Unit, delete: (ModelFile) -> Unit, tryOut: ((ModelFile) -> Unit)? = null,
     listenAlong: ((ModelFile, Boolean) -> Unit)? = null, judge: ((Boolean) -> Unit)? = null, thinkAlong: ((ModelFile, Boolean) -> Unit)? = null,
 ): ModelActions {
     val context = LocalContext.current
     val messages = LocalMessages.current
     // Also when there is none among them: whoever believes to have chosen a file has to hear that it did not come.
-    val files = rememberLauncherForActivityResult(remember { PickFromDownloads() }, add)
+    val files = rememberLauncherForActivityResult(remember { PickFromDownloads() }) { chosen -> add(chosen)?.let { messages.show(it, Glyphs.Import) } }
     return remember(context, messages) {
         var last = 0L
         val pick = {
@@ -165,6 +176,7 @@ private fun openInBrowser(context: Context, model: Recommended, messages: Messag
  * @param council the files of the models that listen or think along with the one in use, and for hearing [judges] whether the brain has a say
  * @param engine which of the minds is being opened now and how far it is; [troubles] what is wrong with one, and [paces] how fast each is on this phone, by the name of its file
  * @param waiting the file of the one that has been chosen and has to wait for its turn
+ * @param hurts of which of the minds the file itself is damaged, and what to do about it: then it is offered once more
  * @param news what becomes of a file that was asked for here: it is said where the person is looking
  */
 @Composable
@@ -172,7 +184,7 @@ fun ModelSection(
     kind: ModelKind, models: List<ModelFile>, coming: String?, actions: ModelActions, dull: Boolean = false, notes: Map<String, EarNote> = emptyMap(), trying: Trying? = null,
     occupied: Boolean = false, foreign: Boolean = false, council: Set<String> = emptySet(), judges: Boolean = false,
     engine: LlmState = LlmState.Asleep, troubles: Map<String, String> = emptyMap(), paces: Map<String, Tuning> = emptyMap(), waiting: String? = null,
-    news: @Composable () -> Unit = {},
+    hurts: Map<String, String> = emptyMap(), news: @Composable () -> Unit = {},
 ) {
     val own = models.filter { it.kind == kind }
     val color = if (kind == ModelKind.Speech) Ink.Teal else Ink.Gold
@@ -189,7 +201,7 @@ fun ModelSection(
     LaunchedEffect(busy) { if (busy) before = null }
     val known = remember(own) { own.associateWith { Recommended.of(it) } }
     // What is on the phone already is not offered again, unless the advice under it is to fetch its file once more.
-    val missing = Recommended.of(kind).filter { option -> own.none { known[it] == option && !fetchAgain(notes[it.name]?.trial, it.sharp) } }
+    val missing = Recommended.of(kind).filter { option -> own.none { known[it] == option && it.name !in hurts && !fetchAgain(notes[it.name]?.trial, it.sharp) } }
     val (leading, others) = missing.partition { if (foreign && kind == ModelKind.Speech) it.whisper else it.first }
     val offered = leading.isNotEmpty() || (more && others.isNotEmpty())
     val errors = { model: Recommended? -> model?.errors.takeUnless { foreign } }
@@ -225,6 +237,7 @@ fun ModelSection(
                         Experience(model, notes[model.name] ?: EarNote(), trying, tryOut?.let { { it(model) } }, waits, color, joined, join?.let { { it(model, !joined) } })
                     } else {
                         doing(model, engine, waiting == model.name, troubles[model.name], paces[model.name], color, Ink.Faint)?.let { Doing(it) }
+                        hurts[model.name]?.let { Text(it, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = Ink.Coral) }
                         actions.thinkAlong?.takeIf { !model.active && first != null }?.let { join ->
                             val joined = model.name in council
                             val full = own.count { !it.active && it.name in council } >= ModelStore.MOST_MINDS - 1
@@ -559,9 +572,10 @@ private fun LivingDot(on: Boolean, color: Color) {
 
 /**
  * A file on its way in, then how that ended, and then what becomes of the model: whoever has chosen a file waits for that, and looks here.
+ * The card comes into view by itself: a file may also be handed over from outside, while the page stands somewhere else.
  *
  * @param pick asks for a file once more
- * @param within the section where the file was asked for. There the card comes into view by itself.
+ * @param within the section where the file was asked for, null when it was asked for in another place
  * @param ask leads to where a mind can be asked something, null where there is no such way
  */
 @Composable
@@ -570,17 +584,22 @@ fun ImportCard(state: WorkshopState, cancel: () -> Unit, dismiss: () -> Unit, pi
     val last = lastOf(news)
     val messages = LocalMessages.current
     val place = remember { BringIntoViewRequester() }
-    LaunchedEffect(news == null, news?.round, news?.error, news?.arrived) {
-        if (news == null || within == null) return@LaunchedEffect
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    // The page goes on behind the clock and behind the buttons of the phone, where nothing of it can be read or touched.
+    val above = with(LocalDensity.current) { (WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp).toPx() }
+    val below = with(LocalDensity.current) { (WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 14.dp).toPx() }
+    val show = suspend { place.bringIntoView(Rect(0f, -above, size.width.toFloat(), size.height + below)) }
+    LaunchedEffect(news == null, news?.round, news?.error, news?.arrived, news?.call) {
+        if (news == null) return@LaunchedEffect
         // It has its full height only when it has come in.
         delay(400)
-        place.bringIntoView()
+        show()
     }
     // It grows with what is said at the end. Whoever is looking at it sees all of that, and nobody else is taken away from where they are.
     var seen by remember { mutableStateOf(false) }
     LaunchedEffect(state.engine::class, state.trying == null) {
         delay(400)
-        if (seen) place.bringIntoView()
+        if (seen) show()
     }
     AnimatedVisibility(news != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
         val shown = last ?: return@AnimatedVisibility
@@ -593,7 +612,8 @@ fun ImportCard(state: WorkshopState, cancel: () -> Unit, dismiss: () -> Unit, pi
             null -> null
         }
         Glass(
-            Modifier.fillMaxWidth().then(if (within != null) Modifier.onGloballyPositioned { seen = !it.boundsInRoot().isEmpty }.padding(horizontal = 14.dp, vertical = 6.dp).bringIntoViewRequester(place) else Modifier),
+            Modifier.fillMaxWidth().onGloballyPositioned { seen = !it.boundsInRoot().isEmpty; size = it.size }
+                .then(if (within != null) Modifier.padding(horizontal = 14.dp, vertical = 6.dp) else Modifier).bringIntoViewRequester(place),
             accent = if (shown.error != null || fate?.bad == true) Ink.Coral else Ink.Gold,
         ) {
             Row(Modifier.padding(start = 16.dp, end = if (shown.copying) 16.dp else 4.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -602,7 +622,13 @@ fun ImportCard(state: WorkshopState, cancel: () -> Unit, dismiss: () -> Unit, pi
                         Text(shown.error, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
                         if (shown.again) InkButton("Διάλεξε ξανά", pick, Modifier.padding(top = 4.dp), icon = Glyphs.Import)
                     } else if (shown.arrived) {
-                        Text(if (came == null) "Αντιγράφηκε" else "Αντιγράφηκε το ${Recommended.title(came)}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                        val several = shown.names.size > 1
+                        Text(
+                            if (several) "Αντιγράφηκαν: ${shown.names.joinToString(", ")}" else if (came == null) "Αντιγράφηκε" else "Αντιγράφηκε το ${Recommended.title(came)}",
+                            style = MaterialTheme.typography.titleSmall, color = Ink.Text,
+                        )
+                        // What follows is said about this one.
+                        if (several && came?.kind == ModelKind.Chat && came.active) Text("Σε χρήση μπήκε το ${Recommended.title(came)}.", style = MaterialTheme.typography.bodySmall, color = Ink.PaleGold)
                         if (came != null && within != null && came.kind != within) {
                             Text(
                                 if (came.kind == ModelKind.Chat) "Είναι μοντέλο συνομιλίας. Το έβαλα πιο κάτω, στον Νοῦ." else "Είναι μοντέλο ακοής. Το έβαλα πιο πάνω, στην Ἀκοή.",

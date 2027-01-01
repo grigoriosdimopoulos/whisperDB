@@ -7,9 +7,19 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.whisperlm.app.core.CrashGuard
 import com.whisperlm.app.core.CrashGuard.Work
+import com.whisperlm.app.core.Journal
+import com.whisperlm.app.core.Wakefulness
+import com.whisperlm.app.core.files.AppFiles
+import com.whisperlm.app.core.settings.AppSettings
+import com.whisperlm.app.core.settings.EarNotes
+import com.whisperlm.app.ml.NativeRuntime
+import com.whisperlm.app.ml.gpu.GpuProbe
 import com.whisperlm.app.ml.llm.LlmEngine
 import com.whisperlm.app.ml.models.ModelKind
+import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.models.Recommended
+import com.whisperlm.app.processing.KeepAlive
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -59,6 +69,31 @@ class CrashGuardTest {
         appEnds(ApplicationExitInfo.REASON_LOW_MEMORY)
         repeat(2) { assertEquals("large.gguf", guard.lastDiedOf(Work.Waking)) }
         assertEquals(1, guard.begin(Work.Waking, "large.gguf"))
+    }
+
+    /** What is told about the last end of the app is told of one end once, however often the app is started before anybody opens that mind again. */
+    @Test fun oneEndIsNotTakenForTwo() = runBlocking {
+        val files = AppFiles(context)
+        val settings = AppSettings(context)
+        val store = ModelStore(context, files, settings, EarNotes(context))
+        val awake = Wakefulness(context)
+        fun start() = LlmEngine(context, NativeRuntime(context, files), store, files, settings, GpuProbe(context), KeepAlive(context, awake), CrashGuard(context), awake, Journal(context))
+        suspend fun told() = start().run { hopeless() to troubles.value["large.gguf"] }
+
+        guard.begin(Work.Waking, "large.gguf")
+        appEnds(ApplicationExitInfo.REASON_LOW_MEMORY)
+        val (none, first) = told()
+        assertNull(none)
+        assertTrue("$first", first!!.startsWith("Όσο δούλευε, η εφαρμογή έκλεισε απότομα."))
+        assertTrue("From now on it is opened in the other way", settings.spares("large.gguf"))
+        repeat(2) { assertEquals(null to null, told()) }
+
+        // That was no help either.
+        assertEquals("It is still counted", 1, guard.begin(Work.Waking, "large.gguf"))
+        appEnds(ApplicationExitInfo.REASON_LOW_MEMORY)
+        val (hopeless, second) = told()
+        assertEquals("large.gguf", hopeless)
+        assertTrue("$second", "Έγινε ξανά" in second!!)
     }
 
     /** A phone with 12 GB tells its apps of a little less. What is larger than half of that stays in its file, and so does what was too much once. */

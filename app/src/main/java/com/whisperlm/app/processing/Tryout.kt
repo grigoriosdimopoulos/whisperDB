@@ -16,7 +16,6 @@ import com.whisperlm.app.ml.NativeRuntime
 import com.whisperlm.app.ml.llm.LlmEngine
 import com.whisperlm.app.ml.models.Condition
 import com.whisperlm.app.ml.models.ModelFile
-import com.whisperlm.app.ml.models.ModelImporter
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.whisper.DeadModelException
@@ -78,7 +77,6 @@ class Tryout @Inject constructor(
     @AppScope private val scope: CoroutineScope,
     private val whisper: WhisperEngine,
     private val llm: LlmEngine,
-    private val importer: ModelImporter,
     private val models: ModelStore,
     private val settings: AppSettings,
     private val notes: EarNotes,
@@ -151,7 +149,7 @@ class Tryout @Inject constructor(
             // Conversations that wait come first. After a start of the app they begin right now.
             delay(2_000)
             if (!model.file.exists() || notes.of(model.name).trial?.mayYetWork(model.sharp) == false) return
-            if (!keepAlive.inFront || keepAlive.recording || importer.state.value?.copying == true || llm.testingGpu.value || llm.answering.value) continue
+            if (!keepAlive.inFront || keepAlive.recording || keepAlive.lasting.value || llm.testingGpu.value || llm.answering.value) continue
             start(model)?.let { return it.join() }
         }
     }

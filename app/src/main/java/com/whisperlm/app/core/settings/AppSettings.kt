@@ -106,6 +106,19 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         if (value) it[key] = true else it.remove(key)
     }
 
+    /** The minds whose file was damaged on its way to the phone: how many of its pieces are wrong, and how many it has, by the name of the file. */
+    val hurts: Flow<Map<String, Pair<Int, Int>>> = context.store.data.map { all ->
+        all.asMap().entries.filter { it.key.name.startsWith("hurt:") }.mapNotNull { (key, value) ->
+            val numbers = value.toString().split('/').mapNotNull { it.toIntOrNull() }
+            if (numbers.size == 2) key.name.removePrefix("hurt:") to (numbers[0] to numbers[1]) else null
+        }.toMap()
+    }.distinctUntilChanged()
+
+    suspend fun setHurt(model: String, hurt: Int, pieces: Int) = write {
+        val key = stringPreferencesKey("hurt:$model")
+        if (hurt == 0) it.remove(key) else it[key] = "$hurt/$pieces"
+    }
+
     /** The model that was on the graphics processor when this was written last, or null. */
     suspend fun gpuInUse(): String? = context.store.data.first()[GPU_IN_USE]
     suspend fun setGpuInUse(model: String?) = write { if (model == null) it.remove(GPU_IN_USE) else it[GPU_IN_USE] = model }

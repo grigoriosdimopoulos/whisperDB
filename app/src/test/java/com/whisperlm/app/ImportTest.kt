@@ -73,21 +73,22 @@ class ImportTest {
 
     private fun file(name: String, length: Int = 256): Uri = Uri.fromFile(File(context.cacheDir, name).apply { writeBytes(mind(length)) })
 
-    /** A mind whose copy into the app does not end before somebody says so. The first look, which tells what kind of file it is, is free. */
-    private fun slowly(name: String, until: CountDownLatch, looks: Int = 1): Uri {
+    /** A mind whose copy into the app does not end before somebody says so. Its beginning, which tells what kind of file it is, comes at once. */
+    private fun slowly(name: String, until: CountDownLatch): Uri {
         val uri = Uri.parse("content://chosen.test/$name")
-        var opened = 0
         shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
-            val copy = opened++ >= looks
-            object : ByteArrayInputStream(mind()) {
+            object : ByteArrayInputStream(mind(20_000)) {
                 override fun read(b: ByteArray, off: Int, len: Int): Int {
-                    if (copy) until.await()
+                    if (pos >= 8_192) until.await()
                     return super.read(b, off, len)
                 }
             }
         }
         return uri
     }
+
+    /** A file that is no mind and nothing else that the app can use. */
+    private fun letter(name: String): Uri = Uri.fromFile(File(context.cacheDir, name).apply { writeText("Αγαπητή μου".repeat(50)) })
 
     private suspend fun ModelImporter.until(what: (ModelImport?) -> Boolean) = withTimeout(20_000) { state.first(what) }
     private suspend fun names() = store.models.first().map { it.name }
@@ -107,11 +108,11 @@ class ImportTest {
         importer.dismiss()
         assertNull(importer.state.value)
 
-        // A copy that is under way has nothing to do with it.
+        // A copy that is under way goes on, and still they hear that nothing has come to it.
         val copied = CountDownLatch(1)
-        importer.add(listOf(slowly("a.gguf", copied)))
+        assertNull("The card says it", importer.add(listOf(slowly("a.gguf", copied))))
         importer.until { it?.name == "a" }
-        importer.add(emptyList())
+        assertTrue(importer.add(emptyList())!!.startsWith("Δεν μου ήρθε άλλο αρχείο."))
         assertTrue(importer.state.value!!.copying)
         copied.countDown()
         assertTrue(importer.until { it?.copying == false }!!.arrived)
@@ -125,6 +126,7 @@ class ImportTest {
         importer.add(listOf(file("a.gguf"), file("b.gguf"), file("c.gguf")))
         val end = importer.until { it?.copying == false }!!
         assertEquals(listOf(true, "c.gguf", null), listOf(end.arrived, end.model?.name, end.error))
+        assertEquals("All that have come are named", listOf("a", "b", "c"), end.names)
         withTimeout(5_000) { while (arrived.isEmpty()) delay(20) }
         delay(200)
         assertEquals(listOf("c.gguf" to true), arrived.map { it.name to it.active })
@@ -156,9 +158,13 @@ class ImportTest {
         val copied = CountDownLatch(1)
         val first = slowly("a.gguf", copied)
         importer.add(listOf(first))
-        assertEquals(1, importer.until { it?.name == "a" }!!.of)
-        // The same one again does not come twice.
+        val alone = importer.until { it?.name == "a" }!!
+        assertEquals(1, alone.of)
+        // The same one again does not come twice. But whoever hands it over looks for an answer.
+        importer.add(listOf(first))
+        assertEquals(listOf(1, alone.call + 1), importer.state.value!!.run { listOf(of, call) })
         importer.add(listOf(first, file("b.gguf")))
+        assertEquals(listOf(2, alone.call + 2), importer.state.value!!.run { listOf(of, call) })
         copied.countDown()
         assertEquals("b.gguf", importer.until { it?.copying == false }!!.model?.name)
         assertEquals(listOf("a.gguf", "b.gguf"), names())
@@ -181,9 +187,97 @@ class ImportTest {
         withTimeout(5_000) { while (note.exists()) delay(20) }
     }
 
+    @Test fun everyFileThatDidNotComeIsNamed() = runBlocking {
+        val importer = importer()
+        importer.add(listOf(letter("letter.gguf")))
+        val one = importer.until { it?.copying == false }!!
+        assertTrue(one.error!!, one.error!!.startsWith("Αυτό το αρχείο δεν είναι μοντέλο") && one.again)
+        assertEquals("Το letter δεν ήρθε όπως έπρεπε", one.brief)
+
+        val shut = Uri.parse("content://shut.test/7")
+        shadowOf(context.contentResolver).registerInputStreamSupplier(shut) { throw SecurityException("Permission Denial") }
+        importer.add(listOf(letter("letter.gguf"), file("a.gguf"), shut, letter("photo.gguf"), file("b.gguf")))
+        val some = importer.until { it?.copying == false && it.round > one.round }!!
+        val told = some.error!!.split("\n\n")
+        assertEquals("Αντιγράφηκαν: a, b.", told[0])
+        assertTrue(told.joinToString(), told[1].startsWith("letter: Αυτό το αρχείο δεν είναι μοντέλο") && told[2].startsWith("Αρχείο 3: Το αρχείο δεν ") && told[3].startsWith("photo: Αυτό"))
+        assertEquals(4, told.size)
+        assertEquals(listOf(false, true, "Δεν ήρθαν όλα τα αρχεία όπως έπρεπε"), listOf(some.arrived, some.again, some.brief))
+        assertEquals("b.gguf", inUse())
+    }
+
+    /** What another app hands over can be opened only as long as nobody has left the page that it came to. */
+    @Test fun whatIsOnlyLentIsOpenedAtOnce() = runBlocking {
+        val importer = importer()
+        val copied = CountDownLatch(1)
+        val opened = CountDownLatch(1)
+        var left = false
+        var closed = 0
+        fun lent(name: String) = Uri.parse("content://lent.test/$name").also { uri ->
+            shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
+                if (left) throw SecurityException("Permission Denial")
+                object : ByteArrayInputStream(mind()) {
+                    override fun close() {
+                        closed++
+                    }
+                }.also { if (name == "c.gguf") opened.countDown() }
+            }
+        }
+        importer.add(listOf(slowly("a.gguf", copied)), lent = true)
+        importer.until { it?.name == "a" }
+        importer.add(listOf(lent("b.gguf"), lent("c.gguf")), lent = true)
+        withTimeout(5_000) { while (opened.count > 0) delay(20) }
+        delay(200)
+        left = true
+        copied.countDown()
+        val end = importer.until { it?.copying == false }!!
+        assertEquals(null to listOf("a", "b", "c"), end.error to end.names)
+        assertEquals("Read once, and closed", 2, closed.coerceAtMost(2))
+
+        // Whoever does not want them any more leaves none of them open.
+        left = false
+        closed = 0
+        val never = CountDownLatch(1)
+        importer.add(listOf(slowly("d.gguf", never), lent("e.gguf")), lent = true)
+        importer.until { it?.name == "d" }
+        importer.cancel()
+        never.countDown()
+        importer.until { it == null }
+        withTimeout(5_000) { while (closed == 0) delay(20) }
+        assertEquals(listOf("a.gguf", "b.gguf", "c.gguf"), names())
+    }
+
+    @Test fun whatWentWrongIsToldUntilSomebodyHasReadIt() = runBlocking {
+        val unread = File(context.noBackupFilesDir, "not-brought")
+        val first = importer()
+        first.add(listOf(letter("letter.gguf"), letter("photo.gguf")))
+        val end = first.until { it?.copying == false }!!
+        withTimeout(5_000) { while (!unread.exists()) delay(20) }
+        // The app is gone before anybody looks.
+        val next = importer()
+        next.takeUp()
+        assertEquals(listOf(end.error, true, end.brief, false), next.state.value!!.run { listOf(error, again, brief, copying) })
+        next.dismiss()
+        assertNull(next.state.value)
+        withTimeout(5_000) { while (unread.exists()) delay(20) }
+        importer().run {
+            takeUp()
+            assertNull(state.value)
+        }
+        // What came well is nothing to come back to, and it ends what was told before.
+        val last = importer()
+        last.add(listOf(letter("letter.gguf")))
+        last.until { it?.error != null }
+        last.add(listOf(file("a.gguf")))
+        last.until { it?.arrived == true }
+        assertFalse(unread.exists())
+    }
+
     /** What is on the disk when Android takes the app away in the middle of a copy, which [copied] has held up until then. */
     private suspend fun diedCopying(uri: Uri, copied: CountDownLatch) {
-        importer().add(listOf(uri))
+        val importer = importer()
+        importer.add(listOf(uri))
+        importer.until { it?.name?.isNotEmpty() == true }
         withTimeout(5_000) { while (!note.exists()) delay(20) }
         val left = note.readText()
         scope.cancel()
@@ -221,6 +315,14 @@ class ImportTest {
         assertTrue(importer.state.value!!.error!!.startsWith("Η αντιγραφή κόπηκε στη μέση"))
         assertTrue(importer.state.value!!.again)
         assertFalse(note.exists())
+
+        // Another one that was waiting with it comes, and that does not make it forgotten.
+        note.writeText("0\ncontent://gone.test/large.gguf\n${file("small.gguf")}")
+        val some = importer()
+        some.takeUp()
+        val end = some.until { it?.copying == false }!!
+        assertEquals("Αντιγράφηκε: small.\n\nΈνα αρχείο που είχες διαλέξει δεν διαβάζεται πια, γιατί στο μεταξύ έκλεισε η εφαρμογή. Διάλεξέ το ξανά.", end.error)
+        store.delete(store.models.first().single())
 
         // Or the app has come to its end every time: then it may be this file that brings it there.
         note.writeText("3\n${file("large.gguf")}")

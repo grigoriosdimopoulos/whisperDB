@@ -114,7 +114,7 @@ class FingerprintTest {
     @Test fun halfAFileIsRefusedAtOnce() = runBlocking {
         store.prints = listOf(print)
         val refused = runCatching { bring("whatever.bin", right.copyOf(Fingerprint.PIECE + 5)) }.exceptionOrNull()
-        assertTrue("$refused", refused?.message!!.startsWith("Το αρχείο δεν έχει κατέβει ολόκληρο, μόνο το 49% του."))
+        assertTrue("$refused", refused?.message!!.startsWith("Το αρχείο του known δεν έχει κατέβει ολόκληρο, μόνο το 49% του."))
         assertNull(inUse())
         assertEquals("Nothing of it stays", 0, File(AppFiles(context).models, "speech").list().orEmpty().size)
         // One that an older version of the app has let in is found out by its trial.

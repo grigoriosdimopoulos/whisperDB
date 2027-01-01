@@ -77,6 +77,10 @@ class RootModel @Inject constructor(
     /** What came of the mind that somebody has chosen last. */
     val opened: SharedFlow<Opened> = llm.opened
 
+    /** That a model has not come in as it should, in a few words, and each time only once: a phone is folded and unfolded meanwhile. */
+    val missed: Flow<String> = importer.state.mapNotNull { news -> news?.takeIf { it.brief.isNotEmpty() && it.round > told }?.also { told = it.round }?.brief }
+    private var told = 0
+
     /** Conversations that are open; they stay the same while a phone is folded or unfolded. */
     val open = OpenDialogues(viewModelScope)
 
@@ -92,7 +96,9 @@ class RootModel @Inject constructor(
     fun import(uris: List<Uri>) = controller.import(uris)
 
     /** Files that are no recordings: models that somebody has touched in the list of the browser or in a folder of the phone. */
-    fun bring(uris: List<Uri>) = importer.add(uris)
+    fun bring(uris: List<Uri>) {
+        importer.add(uris, lent = true)
+    }
 
     override fun onCleared() = open.clear()
 }

@@ -1,6 +1,12 @@
 package com.whisperlm.app.ui
 
+import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +36,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.whisperlm.app.core.audio.PlaybackState
@@ -52,6 +59,7 @@ import com.whisperlm.app.ml.models.ModelFile
 import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.Recommended
+import com.whisperlm.app.ml.models.damaged
 import com.whisperlm.app.processing.LearningState
 import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.RecordingState
@@ -93,8 +101,10 @@ import com.whisperlm.app.ui.screens.workshop.Room
 import com.whisperlm.app.ui.screens.workshop.WorkshopActions
 import com.whisperlm.app.ui.screens.workshop.WorkshopContent
 import com.whisperlm.app.ui.screens.workshop.WorkshopState
+import com.whisperlm.app.ui.screens.workshop.rememberModelActions
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -606,6 +616,107 @@ class ScreensTest {
                 rule.onNodeWithText("Αντιγράφηκε", substring = true).assertIsNotDisplayed()
             },
         ) { WorkshopContent(state, ModelActions(pick = { asked++ }, thinkAlong = { _, _ -> }), WorkshopActions(ask = { })) }
+    }
+
+    /** A file that was touched where the browser keeps it arrives on a page that may stand anywhere, and was not asked for there. */
+    @Test fun workshopHandedOver() {
+        var state by mutableStateOf(workshop)
+        shot(
+            "workshop-handed",
+            then = {
+                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 2_500f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                state = state.copy(importing = ModelImport(0.02f, name = "Gemma 4 · 12B"))
+                rule.mainClock.advanceTimeBy(2_500)
+                Shots.take(rule, "workshop-handed-over")
+                val card = rule.onNodeWithText("Αντιγράφω το Gemma 4 · 12B… 2%").assertIsDisplayed()
+                // The page goes on behind the clock. The card does not stand there.
+                assertTrue("${card.getUnclippedBoundsInRoot()}", card.getUnclippedBoundsInRoot().top > 22.dp)
+                // Somebody reads on, and hands over one more while this one is being copied.
+                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 2_500f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                card.assertIsNotDisplayed()
+                state = state.copy(importing = state.importing!!.copy(of = 2, call = 1))
+                rule.mainClock.advanceTimeBy(2_500)
+                card.assertIsDisplayed()
+            },
+        ) { WorkshopContent(state, ModelActions(thinkAlong = { _, _ -> }), WorkshopActions()) }
+    }
+
+    /** All that have come in one choice are named, and which of them answers now. */
+    @Test fun workshopSeveral() {
+        val mind = Sample.models.first { it.kind == ModelKind.Chat && it.active }
+        var state by mutableStateOf(workshop.copy(importing = ModelImport(1f, arrived = true, model = mind, names = listOf("Qwen 3.5 · 9B", "Gemma 3 · 1B"), round = 1)))
+        shot(
+            "workshop-several",
+            then = {
+                says("Αντιγράφηκαν: Qwen 3.5 · 9B, Gemma 3 · 1B")
+                says("Σε χρήση μπήκε το ${Recommended.title(mind)}.")
+                state = state.copy(importing = ModelImport(1f, "Αντιγράφηκε: Qwen 3.5 · 9B.\n\nletter: Αυτό το αρχείο δεν είναι μοντέλο που μπορώ να διαβάσω.", again = true, round = 2))
+                rule.mainClock.advanceTimeBy(2_500)
+                Shots.take(rule, "workshop-several-not-all")
+                says("letter: Αυτό το αρχείο δεν είναι μοντέλο που μπορώ να διαβάσω.")
+            },
+        ) { WorkshopContent(state, ModelActions(thinkAlong = { _, _ -> }), WorkshopActions()) }
+    }
+
+    /** A mind whose file was damaged on its way says so as long as it is so, and the way to another download stays. */
+    @Test fun workshopHurtMind() {
+        val mind = ModelFile(ModelKind.Chat, Sample.sized("gemma-4-12B-it-qat-UD-Q4_K_XL.gguf", 6_716_356_800), true)
+        var state by mutableStateOf(
+            workshop.copy(
+                models = Sample.models.filter { it.kind == ModelKind.Speech } + mind, engine = LlmState.Ready(loaded.copy(file = mind.file)), paces = mapOf(mind.name to tuning),
+                hurts = mapOf(mind.name to "Το αρχείο του ${damaged(3, 401)}"),
+            ),
+        )
+        shot(
+            "workshop-hurt-mind",
+            then = {
+                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_300f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                Shots.take(rule, "workshop-hurt-mind-row")
+                says("Το αρχείο του χάλασε στη λήψη: 3 από τα 401 κομμάτια του είναι λάθος.")
+                says("Gemma 4 · 12B · 6,7\u00A0GB")
+                state = state.copy(hurts = emptyMap())
+                rule.mainClock.advanceTimeBy(1_500)
+                says("χάλασε στη λήψη", times = 0)
+                says("Gemma 4 · 12B · 6,7\u00A0GB", times = 0)
+            },
+        ) { WorkshopContent(state, ModelActions(thinkAlong = { _, _ -> }), WorkshopActions()) }
+    }
+
+    /** What the list of the phone gives back is handed on also when it is nothing, and the answer to it is said at once. */
+    @Test fun whatTheListGivesBackIsAnswered() {
+        val came = ArrayList<List<Uri>>()
+        val messages = Messages()
+        var chosen = emptyList<Uri>()
+        val phone = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                    dispatchResult(requestCode, chosen)
+                }
+            }
+        }
+        var actions: ModelActions? = null
+        shot(
+            "workshop-list",
+            then = {
+                // Not within a second of the last touch, and here the phone has only just been switched on.
+                SystemClock.sleep(1_200)
+                rule.runOnUiThread { actions!!.pick() }
+                rule.mainClock.advanceTimeBy(500)
+                assertEquals(listOf(emptyList<Uri>()) to "Δεν μου ήρθε άλλο αρχείο.", came to messages.current?.text)
+                SystemClock.sleep(1_200)
+                chosen = listOf(Uri.parse("content://a/1"), Uri.parse("content://a/2"))
+                rule.runOnUiThread { actions!!.pick() }
+                rule.mainClock.advanceTimeBy(500)
+                assertEquals(chosen, came.last())
+            },
+        ) {
+            CompositionLocalProvider(LocalMessages provides messages, LocalActivityResultRegistryOwner provides phone) {
+                actions = rememberModelActions({ uris -> came += uris; "Δεν μου ήρθε άλλο αρχείο.".takeIf { uris.isEmpty() } }, {}, {})
+            }
+        }
     }
 
     /** Whoever has the file of a suggested mind already is led to it, and not once more to the browser. */

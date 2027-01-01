@@ -86,8 +86,11 @@ class MnemosyneTest {
             return who == null || who.name in others
         }
         override suspend fun warmUp(messages: List<LlmMessage>) = Unit
-        override suspend fun countTokens(text: String) = text.length / 3
-        override suspend fun countTokens(messages: List<LlmMessage>) = messages.sumOf { it.content.length / 3 }
+
+        /** False while another one is being put in its place: then nobody can say how much room a text takes. */
+        var counts = true
+        override suspend fun countTokens(text: String) = if (counts) text.length / 3 else -1
+        override suspend fun countTokens(messages: List<LlmMessage>) = if (counts) messages.sumOf { it.content.length / 3 } else -1
         override fun stop() = Unit
         override fun generate(messages: List<LlmMessage>, maxTokens: Int, temperature: Float, who: File?) = flow {
             asked += messages
@@ -194,6 +197,16 @@ class MnemosyneTest {
         assertTrue(answer.text, answer.text.startsWith("**0:00 – ") && "- Το θέμα 0." in answer.text && "ποτέ" !in answer.text)
         assertTrue("to the end", "αριθμό 299" in read(mind.asked.lastIndex))
         assertEquals(listOf(id), answer.from())
+    }
+
+    @Test fun whenNobodyCountsNotEverythingIsRead() = runBlocking {
+        talk("Συνέλευση", 0, List(300) { "Αυτό είναι το θέμα με αριθμό $it, και το συζητάμε πολλή ώρα για να βγει μια απόφαση." })
+        mind.says = { "Ναι." }
+        ask("Τι είπαμε για το θέμα με αριθμό 7;")
+        val usual = read(0).length
+        mind.counts = false
+        ask("Τι είπαμε για το θέμα με αριθμό 7;")
+        assertTrue("$usual, ${read(0).length}", read(0).length in 300..2 * usual)
     }
 
     @Test fun aShortQuestionBringsTheOneBeforeItAlong() = runBlocking {

@@ -29,6 +29,7 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
@@ -139,7 +140,8 @@ class ProcessingService : Service() {
             }
         }
         scope.launch {
-            keepAlive.lasting.first { !it }
+            // What has been copied is opened a moment later. Without this service in between, Android would not let it start again while nobody looks.
+            keepAlive.lasting.debounce(3_000).first { !it }
             // In this order: news that came after the end would leave a notification behind that nobody takes away.
             news.cancel()
             ServiceCompat.stopForeground(this@ProcessingService, ServiceCompat.STOP_FOREGROUND_REMOVE)

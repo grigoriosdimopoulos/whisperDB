@@ -51,6 +51,9 @@ import com.whisperlm.app.ui.navigation.Shell
 import com.whisperlm.app.ui.screens.initiation.InitiationScreen
 import com.whisperlm.app.ui.theme.Ink
 
+/** Said to whoever is somewhere else, about a model with which something went wrong. */
+const val SEE_WORKSHOP = "Ο λόγος γράφει στο Ἐργαστήριον."
+
 /** The whole app: the brain, and what floats in front of it. */
 @Composable
 fun MnemeRoot(model: RootModel) {
@@ -84,11 +87,13 @@ fun MnemeRoot(model: RootModel) {
     LaunchedEffect(model) {
         model.recovered.collect { messages.show("Το ${Recommended.title(it)} δουλεύει τώρα" + if (it.active) " και είναι σε χρήση" else "", Glyphs.Ear) }
     }
+    // Whoever is still on their way into the app looks at the reason already, and has not heard of a workshop.
+    val reason = { if (model.preferences.value?.onboarded == true) ". $SEE_WORKSHOP" else "" }
     LaunchedEffect(model) {
-        model.opened.collect {
-            val name = Recommended.title(it.file.name, it.file.length())
-            messages.show(if (it.works) "Το $name άνοιξε και είναι έτοιμο" else "Το $name δεν άνοιξε. Ο λόγος γράφει στο Ἐργαστήριον.", Glyphs.Mind)
-        }
+        model.opened.collect { messages.show(it.inWords() + if (it.works) "" else reason(), Glyphs.Mind) }
+    }
+    LaunchedEffect(model) {
+        model.missed.collect { messages.show(it + reason(), Glyphs.Import) }
     }
     // Every step out of the initiation and into the app is an arrival.
     LaunchedEffect(settings.onboarded) { if (curtain.open) brain.arrive() }

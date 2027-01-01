@@ -35,7 +35,9 @@ class MainActivity : ComponentActivity() {
             screen.view.animate().alpha(0f).setStartDelay(120).setDuration(380).withEndAction(screen::remove).start()
         }
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
-        if (savedInstanceState == null) receive(intent)
+        // What came with this intent was taken in when it came. Android hands the same one over once more when somebody finds the app
+        // in the list of recent ones, and then gigabytes would be copied again that nobody has asked for.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) receive(intent)
         setContent { MnemeTheme { MnemeRoot(root) } }
     }
 

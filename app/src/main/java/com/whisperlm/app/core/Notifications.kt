@@ -36,7 +36,7 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
                 NotificationChannelCompat.Builder(PROCESSING_CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
                     .setName("Επεξεργασία συνομιλιών και μοντέλων").setShowBadge(false).build(),
                 NotificationChannelCompat.Builder(READY_CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-                    .setName("Έτοιμες συνομιλίες").build(),
+                    .setName("Έτοιμες συνομιλίες και μοντέλα").build(),
             ),
         )
     }
@@ -115,8 +115,7 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
      * @param kept nothing was understood this time, and the text that was there before stays
      */
     fun understood(id: Long, title: String, words: Boolean, kept: Boolean = false) {
-        val own = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
-        if (own.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return
+        if (watched) return
         update(
             READY + (id % 1_000).toInt(),
             NotificationCompat.Builder(context, READY_CHANNEL)
@@ -129,6 +128,26 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
                 .build(),
         )
     }
+
+    /** How it ended with a model that somebody has chosen, unless the app is on the screen and says it itself. A touch leads to [place]. */
+    fun model(what: String, more: String, place: String) {
+        if (watched) return
+        update(
+            MODEL,
+            NotificationCompat.Builder(context, READY_CHANNEL)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setColor(ACCENT)
+                .setContentTitle(what)
+                .setContentText(more)
+                .setContentIntent(openApp(place, MODEL))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    /** Whether the app is on the screen. */
+    private val watched: Boolean
+        get() = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
 
     fun update(id: Int, notification: Notification) {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -152,6 +171,7 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
     companion object {
         const val RECORDING = 1
         const val PROCESSING = 2
+        private const val MODEL = 3
         private const val READY = 1_000
         private const val RECORDING_CHANNEL = "recording"
         private const val PROCESSING_CHANNEL = "processing"
