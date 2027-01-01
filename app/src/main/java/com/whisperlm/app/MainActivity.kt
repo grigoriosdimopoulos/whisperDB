@@ -14,6 +14,7 @@ import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.whisperlm.app.ui.MnemeRoot
 import com.whisperlm.app.ui.RootModel
+import com.whisperlm.app.ui.navigation.Places
 import com.whisperlm.app.ui.navigation.Tab
 import com.whisperlm.app.ui.theme.MnemeTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -44,19 +45,28 @@ class MainActivity : ComponentActivity() {
         receive(intent)
     }
 
-    /** Recordings that another app shares with us, and taps on our notifications. */
+    /** Recordings that another app shares with us, models that somebody has touched where they were downloaded, and taps on our notifications. */
     private fun receive(intent: Intent) {
-        val shared = when (intent.action) {
+        val given = when (intent.action) {
+            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
             Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else -> emptyList()
         }
-        if (shared.isNotEmpty()) {
-            root.import(shared)
+        // An app that shares recordings says so. One that shares several kinds of files does not, but whoever keeps a file knows what it is.
+        val (sounds, models) = given.partition { isSound(intent.type) || isSound(runCatching { contentResolver.getType(it) }.getOrNull()) }
+        if (models.isNotEmpty()) {
+            root.bring(models)
+            root.goTo(Places.WORKSHOP)
+        }
+        if (sounds.isNotEmpty()) {
+            root.import(sounds)
             root.goTo(Tab.Hearing.route)
         }
         intent.getStringExtra(EXTRA_PLACE)?.let(root::goTo)
     }
+
+    private fun isSound(type: String?) = type != null && (type.startsWith("audio/") || type.startsWith("video/") || type == "application/ogg")
 
     companion object {
         const val EXTRA_PLACE = "place"

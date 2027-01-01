@@ -11,6 +11,7 @@ import com.whisperlm.app.processing.capable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
@@ -98,13 +99,25 @@ class ModelStore @Inject constructor(
 
     suspend fun thinkAlong(name: String, thinks: Boolean) = settings.setMind(name, thinks)
 
+    private val choices = ModelKind.entries.associateWith { AtomicInteger() }
+
+    /** How often somebody has chosen a model of each kind so far. What is asked for now is newer than all of these, and older than whatever is chosen from here on. */
+    fun choices(): Map<ModelKind, Int> = choices.mapValues { it.value.get() }
+
+    /** Somebody has touched this model to use it. */
+    suspend fun choose(model: ModelFile) {
+        choices.getValue(model.kind).incrementAndGet()
+        if (!model.active) activate(model.kind, model.name)
+    }
+
     /**
      * Copies a chosen file into the app and makes it the active model of its kind. One that was damaged on its way to
      * the phone takes the pieces that are wrong from an older copy, where they are right there. What is still wrong
-     * then does not come into use by itself, as long as there is another model.
+     * then does not come into use by itself, as long as there is another model. Neither does one in whose place somebody
+     * has chosen another while it was on its way: [asked] is what [choices] said when it was asked for.
      * Which kind it is, is read from the file itself and not from its name.
      */
-    suspend fun add(uri: Uri, expected: ModelKind?, onProgress: (Float) -> Unit): Arrival = withContext(Dispatchers.IO) {
+    suspend fun add(uri: Uri, expected: ModelKind?, asked: Map<ModelKind, Int> = choices(), onProgress: (Float) -> Unit): Arrival = withContext(Dispatchers.IO) {
         val (given, size) = describe(uri)
         val head = ByteArray(HEAD)
         open(uri).use { input ->
@@ -126,8 +139,14 @@ class ModelStore @Inject constructor(
             )
         }
         val folder = folder(kind)
-        if (size > 0 && folder.usableSpace < size + RESERVE) {
-            throw Complaint("Δεν υπάρχει αρκετός χώρος: χρειάζονται ${gigabytes(size)} ελεύθερα.")
+        val free = folder.usableSpace
+        if (size > 0 && free < size + RESERVE) {
+            // Whoever brings a model once more wants to use it, and there is no need for two of the same.
+            alike(File(folder, nameFor(given, kind, isGguf(head), size)), size, head)?.let { here ->
+                activate(kind, here.name)
+                return@withContext Arrival(ModelFile(kind, here, true, kind == ModelKind.Speech && isSharp(here)))
+            }
+            throw Complaint("Δεν χωράει: το ${Recommended.title(given, size)} θέλει ${gigabytes(size + RESERVE)} ελεύθερα, και στο κινητό υπάρχουν ${gigabytes(free)}. Σβήσε από εδώ ένα μοντέλο που δεν χρειάζεσαι, ή κάτι άλλο από το κινητό.")
         }
 
         val part = File(folder, given + PART)
@@ -179,7 +198,8 @@ class ModelStore @Inject constructor(
         } finally {
             part.delete()
         }
-        if (condition?.hurt.isNullOrEmpty() || active(kind) == null) activate(kind, target.name)
+        val latest = asked.getValue(kind) == choices.getValue(kind).get()
+        if (condition?.hurt.isNullOrEmpty() && latest || active(kind) == null) activate(kind, target.name)
         revision.value++
         Arrival(ModelFile(kind, target, active(kind) == target, kind == ModelKind.Speech && isSharp(target)), condition, mended)
     }
@@ -207,6 +227,12 @@ class ModelStore @Inject constructor(
         }
         val found = marks.all()
         (printOf(marks.first) ?: byName)?.compare(found)
+    }
+
+    /** The one that is [here], if it is as long as the other and begins like it, and nothing in it has been found to be wrong. */
+    private suspend fun alike(here: File, size: Long, head: ByteArray): File? = here.takeIf {
+        it.length() == size && (notes.of(it.name).trial?.hurt ?: 0) == 0 &&
+            it.inputStream().use { input -> ByteArray(head.size).also { own -> input.read(own) }.contentEquals(head) }
     }
 
     /** The known file that begins like this. */
@@ -249,17 +275,24 @@ class ModelStore @Inject constructor(
         if (model.kind == ModelKind.Chat) settings.setMind(model.name, false)
     }
 
-    /** Leftovers of a copy that was interrupted. */
-    suspend fun cleanUp() = withContext(Dispatchers.IO) {
-        ModelKind.entries.forEach { kind -> folder(kind).listFiles().orEmpty().filter { it.name.endsWith(PART) }.forEach(File::delete) }
+    /** Leftovers of a copy that was interrupted [before] this start of the app. One that has begun since is none. */
+    suspend fun cleanUp(before: Long = Long.MAX_VALUE) = withContext(Dispatchers.IO) {
+        ModelKind.entries.forEach { kind -> folder(kind).listFiles().orEmpty().filter { it.name.endsWith(PART) && it.lastModified() < before }.forEach(File::delete) }
     }
+
+    /** Whether the app may still read a file that somebody has chosen some time ago. */
+    suspend fun readable(uri: Uri): Boolean = withContext(Dispatchers.IO) { runCatching { open(uri).close() }.isSuccess }
+
+    /** How much room there is for models, in bytes. */
+    val free: Long get() = files.models.usableSpace
 
     private fun folder(kind: ModelKind): File =
         File(files.models, if (kind == ModelKind.Speech) "speech" else "chat").apply { mkdirs() }
 
     private fun open(uri: Uri) = context.contentResolver.openInputStream(uri) ?: throw Complaint("Το αρχείο δεν ανοίγει.")
 
-    private fun describe(uri: Uri): Pair<String, Long> {
+    /** What a file that somebody has chosen is called, as the app would store it, and how many bytes it has; 0 when nobody says. */
+    internal fun describe(uri: Uri): Pair<String, Long> {
         var name: String? = null
         var size = 0L
         runCatching {

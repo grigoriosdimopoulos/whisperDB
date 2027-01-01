@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.CrashGuard
+import com.whisperlm.app.core.Journal
 import com.whisperlm.app.core.Wakefulness
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.core.settings.AppSettings
@@ -79,12 +80,14 @@ class TryoutTest {
     @After fun stop() = scope.cancel()
 
     /** Every start of the app has a new one. */
-    private fun tryout(importer: ModelImporter = ModelImporter(store, awake, scope)): Tryout {
+    private fun tryout(importer: ModelImporter = importer()): Tryout {
         val runtime = NativeRuntime(context, files)
         val guard = CrashGuard(context)
-        val llm = LlmEngine(context, runtime, store, files, settings, GpuProbe(context), keepAlive, guard, awake)
+        val llm = LlmEngine(context, runtime, store, files, settings, GpuProbe(context), keepAlive, guard, awake, Journal(context))
         return Tryout(context, scope, WhisperEngine(runtime, store, files, notes), llm, importer, store, settings, notes, files, keepAlive, guard, runtime)
     }
+
+    private fun importer() = ModelImporter(context, store, keepAlive, CrashGuard(context), Journal(context), scope)
 
     /** A Whisper model of this [name] whose copy into the app does not end before somebody says so. */
     private fun slowly(name: String, until: CountDownLatch): Uri {
@@ -247,7 +250,7 @@ class TryoutTest {
 
     @Test fun whoLeftWhileAnotherFileWasCopiedIsWaitedForOnceMore() = runBlocking {
         bring("a.bin", "b.bin")
-        val importer = ModelImporter(store, awake, scope)
+        val importer = importer()
         val tryout = tryout(importer)
         val model = ear("b.bin")
         onScreen(true)

@@ -138,7 +138,7 @@ fun Shell(model: RootModel, wide: Boolean) {
         model.goTo.collect { place ->
             val asked = Tab.entries.firstOrNull { it.route == place }
             val dialogue = place.removePrefix("dialogue/").toLongOrNull()
-            if (asked != null) nav.goTo(asked) else if (dialogue != null) ways.dialogue(dialogue, -1)
+            if (asked != null) nav.goTo(asked) else if (dialogue != null) ways.dialogue(dialogue, -1) else if (place == Places.WORKSHOP) ways.workshop()
         }
     }
 
@@ -231,7 +231,7 @@ private fun Screens(nav: NavHostController, ways: Ways, open: OpenDialogues, wid
                         hiltViewModel<PersonModel, PersonModel.Factory>(key = "person $id") { it.create(id) }, remember(entry) { ways.back(entry) }, ways.dialogueFromStart, ways.oracle,
                     )
                 }
-                place(Places.WORKSHOP) { entry -> WorkshopScreen(hiltViewModel(), remember(entry) { ways.back(entry) }) }
+                place(Places.WORKSHOP) { entry -> WorkshopScreen(hiltViewModel(), remember(entry) { ways.back(entry) }, ways.oracle) }
                 place(Places.LICENCES) { entry -> LicencesScreen(remember(entry) { ways.back(entry) }) }
             }
         }

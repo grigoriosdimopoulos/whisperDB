@@ -3,6 +3,9 @@ package com.whisperlm.app.ui.screens.workshop
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.whisperlm.app.core.CrashGuard
+import com.whisperlm.app.core.Journal
+import com.whisperlm.app.core.di.AppScope
 import com.whisperlm.app.core.files.AppFiles
 import com.whisperlm.app.core.settings.AppSettings
 import com.whisperlm.app.core.settings.EarNote
@@ -28,16 +31,19 @@ import com.whisperlm.app.processing.Trying
 import com.whisperlm.app.processing.Tryout
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** How much room everything takes, in bytes. */
 data class Room(val recordings: Long, val models: Long, val free: Long)
@@ -63,11 +69,15 @@ class WorkshopModel @Inject constructor(
     private val llm: LlmEngine,
     private val listener: Processor,
     private val tryout: Tryout,
+    private val runtime: NativeRuntime,
+    private val guard: CrashGuard,
+    private val journal: Journal,
+    /** For what must not stop half done when somebody leaves the page. */
+    @AppScope private val app: CoroutineScope,
     ears: EarNotes,
     keepAlive: KeepAlive,
     dialogues: DialogueRepository,
     files: AppFiles,
-    runtime: NativeRuntime,
 ) : ViewModel() {
     val models: StateFlow<List<ModelFile>?> = store.models.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val importing: StateFlow<ModelImport?> = importer.state
@@ -134,8 +144,8 @@ class WorkshopModel @Inject constructor(
 
     /** A mind is opened at once, also when it is the one in use already: whoever touches it wants to see that it works. */
     fun activate(model: ModelFile) {
-        viewModelScope.launch {
-            if (!model.active) store.activate(model.kind, model.name)
+        app.launch {
+            store.choose(model)
             if (model.kind == ModelKind.Chat) llm.open(model.file)
         }
     }
@@ -146,7 +156,7 @@ class WorkshopModel @Inject constructor(
 
     /** Opens it at once: whether it works on this phone is better known now than in the middle of a question. */
     fun thinkAlong(model: ModelFile, thinks: Boolean) {
-        viewModelScope.launch {
+        app.launch {
             settings.setMind(model.name, thinks)
             if (thinks) llm.open(model.file)
         }
@@ -176,7 +186,7 @@ class WorkshopModel @Inject constructor(
     }
 
     fun setGpu(mode: GpuMode) {
-        viewModelScope.launch {
+        app.launch {
             settings.setGpu(mode)
             llm.reload()
         }
@@ -186,12 +196,27 @@ class WorkshopModel @Inject constructor(
 
     /** Forgets the measurements, so that they are taken again with the next question. */
     fun measureAgain() {
-        viewModelScope.launch {
+        app.launch {
             val name = settings.current().chatModel ?: return@launch
             llm.stop()
             settings.setTuning(name, null)
             settings.setSpares(name, false)
             if (llm.reload()) llm.testGpu()
         }
+    }
+
+    /** What has happened to the models here, for whoever is to find out why one of them does not work on a phone that they do not have. */
+    suspend fun details(): String = withContext(Dispatchers.Default) {
+        val all = store.models.first()
+        val own = all.joinToString("\n") { "${if (it.active) "* " else "  "}${it.name}, ${it.sizeBytes} bytes" }
+        val troubles = llm.troubles.value.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+        listOf(runtime.described(), "Ελεύθερος χώρος ${ModelStore.gigabytes(store.free)}", own, troubles, "Τελευταίο κλείσιμο: ${guard.lastEnd()}", journal.lines().joinToString("\n"))
+            .filter { it.isNotBlank() }.joinToString("\n")
+    }
+
+    /** Good news that somebody has read on this page is not told once more on the next visit. */
+    override fun onCleared() {
+        val news = importer.state.value
+        if (news?.arrived == true && (news.model?.kind != ModelKind.Chat || llm.state.value is LlmState.Ready)) importer.dismiss()
     }
 }

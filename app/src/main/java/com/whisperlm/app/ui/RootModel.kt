@@ -11,7 +11,9 @@ import com.whisperlm.app.domain.Dialogue
 import com.whisperlm.app.memory.Mnemosyne
 import com.whisperlm.app.ml.llm.LlmEngine
 import com.whisperlm.app.ml.llm.LlmState
+import com.whisperlm.app.ml.llm.Opened
 import com.whisperlm.app.ml.models.ModelFile
+import com.whisperlm.app.ml.models.ModelImporter
 import com.whisperlm.app.processing.Processor
 import com.whisperlm.app.processing.RecordingController
 import com.whisperlm.app.processing.RecordingState
@@ -41,6 +43,7 @@ import kotlinx.coroutines.launch
 class RootModel @Inject constructor(
     settings: AppSettings,
     private val controller: RecordingController,
+    private val importer: ModelImporter,
     processor: Processor,
     mnemosyne: Mnemosyne,
     dialogues: DialogueRepository,
@@ -71,6 +74,9 @@ class RootModel @Inject constructor(
     /** Hearing models that had failed and work now. */
     val recovered: SharedFlow<ModelFile> = tryout.recovered
 
+    /** What came of the mind that somebody has chosen last. */
+    val opened: SharedFlow<Opened> = llm.opened
+
     /** Conversations that are open; they stay the same while a phone is folded or unfolded. */
     val open = OpenDialogues(viewModelScope)
 
@@ -84,6 +90,9 @@ class RootModel @Inject constructor(
     }
 
     fun import(uris: List<Uri>) = controller.import(uris)
+
+    /** Files that are no recordings: models that somebody has touched in the list of the browser or in a folder of the phone. */
+    fun bring(uris: List<Uri>) = importer.add(uris)
 
     override fun onCleared() = open.clear()
 }

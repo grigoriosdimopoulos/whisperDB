@@ -253,17 +253,16 @@ private fun Senses(state: WorkshopState, models: ModelActions, actions: Initiati
         // Under which heading a file was asked for last: there the person looks for what becomes of it.
         var asked by rememberSaveable { mutableStateOf<ModelKind?>(null) }
         fun from(kind: ModelKind) = models.picking { asked = kind; models.pick() }
+        @Composable fun News(within: ModelKind?) {
+            if (asked == within) ImportCard(state, actions.cancelImport, actions.dismissImport, models.pick, within)
+        }
         Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (asked == null) ImportCard(state.importing, actions.cancelImport, actions.dismissImport)
+            News(null)
             Heading(Glyphs.Ear, "Ἀκοή", "Το μοντέλο που γράφει όσα ακούω", Ink.Teal)
-            ModelSection(ModelKind.Speech, own, copying, from(ModelKind.Speech), notes = state.notes, trying = state.trying) {
-                if (asked == ModelKind.Speech) ImportCard(state.importing, actions.cancelImport, actions.dismissImport, ModelKind.Speech)
-            }
+            ModelSection(ModelKind.Speech, own, state.coming, from(ModelKind.Speech), notes = state.notes, trying = state.trying) { News(ModelKind.Speech) }
             Heading(Glyphs.Mind, "Νοῦς", "Το μοντέλο που σκέφτεται και απαντά")
             EngineCard(state, inRows = true)
-            ModelSection(ModelKind.Chat, own, copying, from(ModelKind.Chat), engine = state.engine, troubles = state.troubles, paces = state.paces, waiting = state.waiting) {
-                if (asked == ModelKind.Chat) ImportCard(state.importing, actions.cancelImport, actions.dismissImport, ModelKind.Chat)
-            }
+            ModelSection(ModelKind.Chat, own, state.coming, from(ModelKind.Chat), engine = state.engine, troubles = state.troubles, paces = state.paces, waiting = state.waiting) { News(ModelKind.Chat) }
         }
     }
 }

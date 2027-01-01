@@ -5,8 +5,10 @@ import android.content.Context
 import android.os.SystemClock
 import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.CrashGuard
+import com.whisperlm.app.core.Journal
 import com.whisperlm.app.core.Wakefulness
 import com.whisperlm.app.core.files.AppFiles
+import com.whisperlm.app.core.memory
 import com.whisperlm.app.core.settings.AppSettings
 import com.whisperlm.app.core.settings.GpuMode
 import com.whisperlm.app.ml.NativeRuntime
@@ -34,7 +36,9 @@ import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
@@ -66,6 +70,8 @@ data class LoadedModel(
     val piecesPerGreekLetter: Float = 0.5f,
     /** It is used where it lies in its file, because it is large for this phone. */
     val light: Boolean = false,
+    /** When its file was written: another one may come in its place, under the same name. */
+    val written: Long = 0,
 ) {
     /** Without Greek words in its vocabulary a model reads and writes them letter by letter: slowly, and mostly wrong. */
     val knowsGreek: Boolean get() = piecesPerGreekLetter < 0.8f
@@ -112,6 +118,9 @@ data class LlmStats(
     }
 }
 
+/** A mind that somebody has chosen was opened, or could not be. */
+data class Opened(val file: File, val works: Boolean)
+
 /**
  * The chat model. Everything that touches it runs on one thread of its own and
  * takes turns: loading, measuring, answering, unloading. Nothing can pull the
@@ -129,6 +138,7 @@ class LlmEngine @Inject constructor(
     private val keepAlive: KeepAlive,
     private val guard: CrashGuard,
     private val wakefulness: Wakefulness,
+    private val journal: Journal,
 ) : Mind {
     private val dispatcher = Executors.newSingleThreadExecutor { Thread(it, "mneme-llm") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -149,6 +159,10 @@ class LlmEngine @Inject constructor(
 
     /** Counts how often somebody was chosen, see [open]. */
     private val choices = AtomicInteger()
+
+    /** What came of the last one that was chosen, as soon as it is known. */
+    private val _opened = MutableSharedFlow<Opened>(extraBufferCapacity = 4)
+    val opened: SharedFlow<Opened> = _opened
 
     /** True while an answer is being made; everything else that needs the processor should wait. */
     private val _answering = MutableStateFlow(false)
@@ -225,6 +239,7 @@ class LlmEngine @Inject constructor(
     /**
      * Somebody has just chosen [who]: it is opened and measured now, whatever has happened with it before. What somebody
      * has asked for is finished first, and everything else gives way. Of several that were chosen only the last one is opened.
+     * It goes on when somebody leaves the app meanwhile. Whoever calls this must not stop with a screen: what was begun would stay half done.
      */
     suspend fun open(who: File): Boolean {
         val choice = choices.incrementAndGet()
@@ -232,17 +247,23 @@ class LlmEngine @Inject constructor(
         // The thread may be busy with a measurement of the one before, which nobody needs any more.
         if (!_answering.value) stop()
         try {
-            return withContext(dispatcher) {
-                visitors.incrementAndGet()
-                breakOffTest()
-                turn.withLock {
-                    if (choices.get() != choice) return@withLock false
-                    _waiting.value = null
-                    ensureLoaded(measure = true, who = who).also {
-                        // It is given another chance, and that lasts as long as it does not bring the app down again.
-                        if (it && who.name == hopeless) hopeless = null
-                    }
-                }.also { if (it) measureWhenQuiet() }
+            return keepAlive.whileFetching {
+                withContext(dispatcher) {
+                    visitors.incrementAndGet()
+                    breakOffTest()
+                    turn.withLock {
+                        if (choices.get() != choice) return@withLock false
+                        _waiting.value = null
+                        ensureLoaded(measure = true, who = who).also {
+                            // It is given another chance, and that lasts as long as it does not bring the app down again.
+                            if (it && who.name == hopeless) hopeless = null
+                            if (choices.get() == choice) {
+                                _opened.tryEmit(Opened(who, it))
+                                if (it) readBeginning()
+                            }
+                        }
+                    }.also { if (it) measureWhenQuiet() }
+                }
             }
         } finally {
             if (choices.get() == choice) _waiting.value = null
@@ -255,7 +276,7 @@ class LlmEngine @Inject constructor(
         if (!_answering.value) stop()
         turn.withLock {
             unload()
-            ensureLoaded(measure = true)
+            ensureLoaded(measure = true).also { if (it) readBeginning() }
         }
     }
 
@@ -323,9 +344,13 @@ class LlmEngine @Inject constructor(
         readBeginning()
     }
 
+    /**
+     * This is also what an opening ends with. Before its first words nobody knows whether the phone has the room for a mind, and
+     * for so long it is the one to blame when the app goes down. Afterwards it only lies there, and something else was the reason.
+     */
     private fun readBeginning() {
-        val messages = beginning ?: return
         if (loaded == null) return
+        val messages = beginning ?: FIRST_WORDS
         LlamaNative.nativeWarmUp(messages.roles(), messages.contents())
         guard.end(CrashGuard.Work.Waking)
     }
@@ -438,7 +463,7 @@ class LlmEngine @Inject constructor(
             _state.value = LlmState.Missing
             return false
         }
-        if (loaded?.file != file) {
+        if (loaded?.file != file || loaded?.written != file.lastModified()) {
             unload()
             if (!runtime.available) {
                 fail(file, "Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
@@ -459,6 +484,7 @@ class LlmEngine @Inject constructor(
         if (measure && loaded?.tuning == null && !keepAlive.busy.value && !outdone(file)) {
             _state.value = LlmState.Tuning(file)
             tuneThreads(file)?.let { found ->
+                journal.note("Γράφει ${found.outputSpeed}, διαβάζει ${found.promptSpeed} σύμβολα το δευτερόλεπτο, με ${found.threads} πυρήνες")
                 settings.setTuning(file.name, found.serialize())
                 loaded = loaded?.copy(tuning = found, threads = found.threads)
             }
@@ -489,6 +515,11 @@ class LlmEngine @Inject constructor(
         _state.value = LlmState.Waking(0f, file)
         val light = !gpu && light(file.length(), phoneMemory(), settings.spares(file.name))
         if (gpu) settings.setGpuInUse(file.name)
+        val begun = SystemClock.elapsedRealtime()
+        val written = file.lastModified()
+        // Its file is as it should be, whatever the engine says about a model that it was told to leave alone.
+        var gaveWay = false
+        journal.note("Ανοίγω ${file.name}${if (gpu) ", κάρτα γραφικών" else if (light) ", μέσα από το αρχείο" else ""}, ελεύθερη μνήμη ${context.memory().availMem shr 20} MB")
         // Without room for the word list it still answers, only with a made-up word now and then.
         val words = runCatching { files.lexicon() }.getOrDefault(emptyList())
         val error = LlamaNative.nativeLoad(
@@ -496,14 +527,17 @@ class LlmEngine @Inject constructor(
             object : LlamaNative.LoadListener {
                 override fun onProgress(fraction: Float): Boolean {
                     _state.value = LlmState.Waking(fraction, file)
-                    return !(givesWay && outdone(file))
+                    gaveWay = gaveWay || givesWay && outdone(file)
+                    return !gaveWay
                 }
             },
         )?.let { String(it) }
+        val seconds = (SystemClock.elapsedRealtime() - begun) / 1000
+        journal.note(if (error == null) "Άνοιξε σε $seconds s" else if (gaveWay) "Έδωσε τη θέση του σε άλλον" else "Δεν άνοιξε, μετά από $seconds s: $error")
         if (error != null) {
             guard.end(CrashGuard.Work.Waking)
             loaded = null
-            if (error == "cancelled") _state.value = LlmState.Asleep else fail(file, explain(error))
+            if (gaveWay || error == "cancelled") _state.value = LlmState.Asleep else fail(file, explain(error))
             return false
         }
         val (name, description, device) = String(LlamaNative.nativeInfoText(), Charsets.UTF_8).split('\n')
@@ -519,6 +553,7 @@ class LlmEngine @Inject constructor(
             tuning = tuning,
             piecesPerGreekLetter = LlamaNative.nativeCountTokens(GREEK.toByteArray()) / GREEK.count(Char::isLetter).toFloat(),
             light = light,
+            written = written,
         )
         return true
     }
@@ -584,6 +619,9 @@ class LlmEngine @Inject constructor(
         private const val CONTEXT_SIZE = 4096
         private const val PATIENCE_MS = 12_000L
         private const val QUIET_MS = 5_000L
+
+        /** What a mind reads first when nobody has talked to it yet. */
+        private val FIRST_WORDS = listOf(LlmMessage("system", "Απαντάς σύντομα και στα ελληνικά."))
 
         /** Everyday words, to see how well a model knows them. */
         private const val GREEK = "Η μνήμη κρατά όσα είπαμε χθες το βράδυ, και αύριο θα τα θυμηθούμε μαζί με τους φίλους μας."

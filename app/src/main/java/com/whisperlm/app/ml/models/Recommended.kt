@@ -120,6 +120,9 @@ data class Recommended(
         /** What to call a model in front of people. */
         fun title(model: ModelFile): String = of(model)?.title ?: plain(model.name)
 
+        /** The same for a file that is only on its way in: nobody has looked into it yet. */
+        fun title(name: String, bytes: Long): String = all.firstOrNull { it.bytes == bytes && named(name, it.fileName) }?.title ?: plain(name)
+
         /** The same for the hearing model that wrote a text, of which only the name of the file is left. */
         fun title(name: String): String = hearing(name)?.title ?: plain(name)
 

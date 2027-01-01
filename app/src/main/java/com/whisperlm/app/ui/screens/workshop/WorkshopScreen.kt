@@ -1,5 +1,7 @@
 package com.whisperlm.app.ui.screens.workshop
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,10 +20,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whisperlm.app.core.settings.EarNote
@@ -47,6 +51,7 @@ import com.whisperlm.app.ui.components.Glyphs
 import com.whisperlm.app.ui.components.InkButton
 import com.whisperlm.app.ui.components.InkChip
 import com.whisperlm.app.ui.components.InkSheet
+import com.whisperlm.app.ui.components.LocalMessages
 import com.whisperlm.app.ui.components.SectionTitle
 import com.whisperlm.app.ui.components.SettingSwitch
 import com.whisperlm.app.ui.components.SheetTitle
@@ -58,6 +63,7 @@ import com.whisperlm.app.ui.screens.oracle.Fact
 import com.whisperlm.app.ui.screens.self.Thread
 import com.whisperlm.app.ui.theme.Ink
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 data class WorkshopState(
     val models: List<ModelFile>?,
@@ -82,7 +88,10 @@ data class WorkshopState(
     val paces: Map<String, Tuning> = emptyMap(),
     /** The file of the mind that has been chosen and has to wait for its turn. */
     val waiting: String? = null,
-)
+) {
+    /** What to call the file that is being copied into the app. */
+    val coming: String? get() = importing?.takeIf { it.copying }?.name
+}
 
 class WorkshopActions(
     val back: () -> Unit = {},
@@ -94,10 +103,14 @@ class WorkshopActions(
     val measureAgain: () -> Unit = {},
     val hearAgain: () -> Unit = {},
     val enough: () -> Unit = {},
+    /** To where the mind can be asked something. */
+    val ask: (() -> Unit)? = null,
+    /** Hands over what has happened with the models, step by step. */
+    val details: (() -> Unit)? = null,
 )
 
 @Composable
-fun WorkshopScreen(model: WorkshopModel, back: () -> Unit) {
+fun WorkshopScreen(model: WorkshopModel, back: () -> Unit, ask: () -> Unit) {
     val state = WorkshopState(
         model.models.collectAsStateWithLifecycle().value, model.importing.collectAsStateWithLifecycle().value, model.preferences.collectAsStateWithLifecycle().value,
         model.engine.collectAsStateWithLifecycle().value, model.testingGpu.collectAsStateWithLifecycle().value, model.tuning.collectAsStateWithLifecycle().value,
@@ -106,8 +119,16 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit) {
         model.trying.collectAsStateWithLifecycle().value, model.troubles.collectAsStateWithLifecycle().value, model.paces.collectAsStateWithLifecycle().value,
         model.waiting.collectAsStateWithLifecycle().value,
     )
-    val actions = remember(model) {
-        WorkshopActions(back, model::cancelImport, model::dismissImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough)
+    val context = LocalContext.current
+    val messages = LocalMessages.current
+    val scope = rememberCoroutineScope()
+    val actions = remember(model, context, messages) {
+        WorkshopActions(back, model::cancelImport, model::dismissImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough, ask) {
+            scope.launch {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Μνήμη", model.details()))
+                messages.show("Αντέγραψα τι έγινε με τα μοντέλα. Επικόλλησέ το όπου θέλεις.", Glyphs.Copy)
+            }
+        }
     }
     WorkshopContent(state, rememberModelActions(model::add, model::activate, model::delete, model::tryOut, model::listenAlong, model::setJudge, model::thinkAlong), actions)
 }
@@ -128,15 +149,18 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
         // Under which heading a file was asked for last: there the person looks for what becomes of it. What came in another way is told at the top.
         var asked by rememberSaveable { mutableStateOf<ModelKind?>(null) }
         fun from(kind: ModelKind) = models.picking { asked = kind; models.pick() }
+        @Composable fun News(within: ModelKind?) {
+            if (asked == within) ImportCard(state, actions.cancelImport, actions.dismissImport, models.pick, within, actions.ask)
+        }
         Column(Modifier.widthIn(max = 640.dp).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (asked == null) ImportCard(state.importing, actions.cancelImport, actions.dismissImport)
+            News(null)
 
             Heading(Glyphs.Ear, "Ἀκοή", "Το μοντέλο που γράφει όσα ακούω", Ink.Teal)
             val dull = Ear.of(all, state.settings?.language ?: "el") == Ear.Dull && all.none { it.sharp }
             ModelSection(
-                ModelKind.Speech, all, copying, from(ModelKind.Speech), dull, state.notes, state.trying, occupied = copying || state.listening || state.testingGpu,
+                ModelKind.Speech, all, state.coming, from(ModelKind.Speech), dull, state.notes, state.trying, occupied = copying || state.listening || state.testingGpu,
                 foreign = (state.settings?.language ?: "el") !in Recommended.SHARP_LANGUAGES, council = state.settings?.council.orEmpty(), judges = state.settings?.judges == true,
-            ) { if (asked == ModelKind.Speech) ImportCard(state.importing, actions.cancelImport, actions.dismissImport, ModelKind.Speech) }
+            ) { News(ModelKind.Speech) }
             val rehearing = state.takeIf { it.dull > 0 || it.again > 0 }
             val lastRehearing = lastOf(rehearing)
             AnimatedVisibility(rehearing != null) { lastRehearing?.let { Rehearing(it, actions) } }
@@ -144,9 +168,9 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
             Heading(Glyphs.Mind, "Νοῦς", "Το μοντέλο που σκέφτεται και απαντά")
             EngineCard(state, inRows = true)
             ModelSection(
-                ModelKind.Chat, all, copying, from(ModelKind.Chat), council = state.settings?.minds.orEmpty(), engine = state.engine, troubles = state.troubles, paces = state.paces,
+                ModelKind.Chat, all, state.coming, from(ModelKind.Chat), council = state.settings?.minds.orEmpty(), engine = state.engine, troubles = state.troubles, paces = state.paces,
                 waiting = state.waiting,
-            ) { if (asked == ModelKind.Chat) ImportCard(state.importing, actions.cancelImport, actions.dismissImport, ModelKind.Chat) }
+            ) { News(ModelKind.Chat) }
 
             Heading(Glyphs.Language, "Γλῶσσα", "Σε ποια γλώσσα μιλάτε συνήθως;", Ink.Violet)
             Languages(state.settings?.language ?: "el", actions.setLanguage)
@@ -171,6 +195,15 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
                         Fact("Μοντέλα", ModelStore.gigabytes(room.models))
                         Fact("Ελεύθερα", ModelStore.gigabytes(room.free))
                     }
+                }
+            }
+            actions.details?.let { details ->
+                Column(Modifier.padding(horizontal = 4.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Αν ένα μοντέλο δεν έρχεται ή δεν ανοίγει, εδώ κρατάω τι έγινε, βήμα βήμα. Δεν έχει μέσα τίποτα από τις συνομιλίες σου.",
+                        style = MaterialTheme.typography.bodySmall, color = Ink.Soft,
+                    )
+                    InkChip("Αντιγραφή στοιχείων", icon = Glyphs.Copy, onClick = details)
                 }
             }
         }

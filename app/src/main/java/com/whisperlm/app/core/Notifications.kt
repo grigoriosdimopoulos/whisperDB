@@ -19,6 +19,7 @@ import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.RecordingService
 import com.whisperlm.app.processing.RecordingState
 import com.whisperlm.app.processing.Stage
+import com.whisperlm.app.ui.navigation.Places
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -33,7 +34,7 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
                 NotificationChannelCompat.Builder(RECORDING_CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
                     .setName("Ηχογράφηση").setShowBadge(false).build(),
                 NotificationChannelCompat.Builder(PROCESSING_CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
-                    .setName("Επεξεργασία συνομιλιών").setShowBadge(false).build(),
+                    .setName("Επεξεργασία συνομιλιών και μοντέλων").setShowBadge(false).build(),
                 NotificationChannelCompat.Builder(READY_CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
                     .setName("Έτοιμες συνομιλίες").build(),
             ),
@@ -86,6 +87,22 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
             // Without a group of its own, Android would fold it together with a recording and hide one of them.
             .setGroup(PROCESSING_CHANNEL)
             .setContentIntent(openApp("dialogues", 1))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .build()
+
+    /** A model on its way in, or being opened: [what] is going on, and how far it is, null when nobody can say. */
+    fun fetching(what: String, fraction: Float?): Notification =
+        NotificationCompat.Builder(context, PROCESSING_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(ACCENT)
+            .setContentTitle(what)
+            .setContentText("Μπορείς να κάνεις κάτι άλλο, συνεχίζω εδώ.")
+            .setProgress(100, ((fraction ?: 0f) * 100).toInt(), fraction == null || fraction <= 0f)
+            .setShowWhen(false)
+            .setGroup(PROCESSING_CHANNEL)
+            .setContentIntent(openApp(Places.WORKSHOP, 2))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)

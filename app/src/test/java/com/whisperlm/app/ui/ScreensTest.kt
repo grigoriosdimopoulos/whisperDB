@@ -14,6 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -494,7 +497,7 @@ class ScreensTest {
                 Shots.take(rule, "workshop-minds-below")
                 // What is not here yet is suggested, and says that it is not.
                 says("Gemma 4 · 12B · 6,7\u00A0GB")
-                says("Αυτοί δεν είναι ακόμα στο κινητό. Πάτα έναν για να τον κατεβάσεις με τον περιηγητή")
+                says("Αυτοί δεν είναι ακόμα μέσα στην εφαρμογή. Πάτα έναν για να τον κατεβάσεις, ή για να μου τον δώσεις αν τον έχεις ήδη κατεβάσει")
             },
         ) {
             CompositionLocalProvider(LocalMessages provides messages) {
@@ -522,7 +525,7 @@ class ScreensTest {
         shot(
             "workshop-touched",
             then = {
-                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 620f) }
+                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_150f) }
                 rule.mainClock.advanceTimeBy(1_500)
                 Shots.take(rule, "workshop-touched-minds")
                 says("Ανοίγει… 45%")
@@ -570,7 +573,7 @@ class ScreensTest {
             "workshop-arriving",
             then = {
                 val page = rule.onNode(hasScrollAction())
-                page.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_900f) }
+                page.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 2_500f) }
                 rule.mainClock.advanceTimeBy(1_500)
                 rule.onAllNodesWithText("Επιλογή αρχείου").onLast().assertIsDisplayed().performTouchInput { click() }
                 assertEquals(1, asked)
@@ -585,8 +588,153 @@ class ScreensTest {
                 rule.mainClock.advanceTimeBy(2_500)
                 Shots.take(rule, "workshop-arriving-done")
                 rule.onNodeWithText("Είναι μοντέλο ακοής. Το έβαλα πιο πάνω, στην Ἀκοή.").assertIsDisplayed()
+
+                // A mind is opened after that. What is said at the end, and the way on, is in view as a whole.
+                val mind = Sample.models.first { it.kind == ModelKind.Chat && it.active }
+                state = state.copy(importing = ModelImport(1f, arrived = true, model = mind, round = 1), engine = LlmState.Waking(0.3f, mind.file))
+                rule.mainClock.advanceTimeBy(2_500)
+                state = state.copy(engine = LlmState.Ready(loaded.copy(file = mind.file)))
+                rule.mainClock.advanceTimeBy(2_500)
+                Shots.take(rule, "workshop-arriving-ready")
+                val way = rule.onNodeWithText("Ρώτα το κάτι")
+                assertEquals(way.getUnclippedBoundsInRoot(), way.getBoundsInRoot())
+                // Nobody who looks at something else is taken away from it.
+                page.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -2_500f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                state = state.copy(engine = LlmState.Asleep)
+                rule.mainClock.advanceTimeBy(2_500)
+                rule.onNodeWithText("Αντιγράφηκε", substring = true).assertIsNotDisplayed()
+            },
+        ) { WorkshopContent(state, ModelActions(pick = { asked++ }, thinkAlong = { _, _ -> }), WorkshopActions(ask = { })) }
+    }
+
+    /** Whoever has the file of a suggested mind already is led to it, and not once more to the browser. */
+    @Test fun workshopWish() {
+        val done = ArrayList<String>()
+        shot(
+            "workshop-wish",
+            then = {
+                fun wish(way: String) {
+                    rule.onNodeWithText("Gemma 4 · 12B · 6,7\u00A0GB").performSemanticsAction(SemanticsActions.OnClick)
+                    rule.mainClock.advanceTimeBy(1_500)
+                    says("αρχείο gemma-4-12B-it-qat-UD-Q4_K_XL.gguf")
+                    Shots.take(rule, "workshop-wish-sheet")
+                    rule.onNodeWithText(way).performSemanticsAction(SemanticsActions.OnClick)
+                    rule.mainClock.advanceTimeBy(1_500)
+                    says("αρχείο gemma-4-12B-it-qat-UD-Q4_K_XL.gguf", times = 0)
+                }
+                wish("Το έχω ήδη κατεβάσει")
+                assertEquals(listOf("pick"), done)
+                wish("Κατέβασέ το τώρα")
+                assertEquals(listOf("pick", "Gemma 4 · 12B"), done)
+                // Back from the browser, the way on stands in the same row and at the button.
+                says("Όταν κατέβει ολόκληρο, πάτα εδώ για να μου το δώσεις.")
+                says("Όταν κατέβει ολόκληρο, πάτα «Επιλογή αρχείου» και μετά μία φορά πάνω στο gemma-4-12B-it-qat-UD-Q4_K_XL.gguf")
+            },
+        ) { WorkshopContent(workshop, ModelActions(pick = { done += "pick" }, download = { done += it.title }, thinkAlong = { _, _ -> }), WorkshopActions()) }
+    }
+
+    /** A list of files that was closed without a choice is answered where the list was asked for, and the way back to it stands there. */
+    @Test fun workshopNothingCame() {
+        var state by mutableStateOf(workshop)
+        var asked = 0
+        shot(
+            "workshop-nothing",
+            then = {
+                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_900f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                rule.onAllNodesWithText("Επιλογή αρχείου").onLast().performSemanticsAction(SemanticsActions.OnClick)
+                state = state.copy(importing = ModelImport(0f, "Δεν μου ήρθε κανένα αρχείο.", again = true, round = 1))
+                rule.mainClock.advanceTimeBy(2_500)
+                Shots.take(rule, "workshop-nothing-came")
+                rule.onNodeWithText("Δεν μου ήρθε κανένα αρχείο.").assertIsDisplayed()
+                // Somebody scrolls away from it, and comes back empty-handed once more.
+                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -1_900f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                state = state.copy(importing = state.importing!!.copy(round = 2))
+                rule.mainClock.advanceTimeBy(2_500)
+                rule.onNodeWithText("Δεν μου ήρθε κανένα αρχείο.").assertIsDisplayed()
+                rule.onNodeWithText("Διάλεξε ξανά").assertIsDisplayed().performTouchInput { click() }
+                assertEquals(2, asked)
             },
         ) { WorkshopContent(state, ModelActions(pick = { asked++ }, thinkAlong = { _, _ -> }), WorkshopActions()) }
+    }
+
+    /** The card of a mind that has come in goes on until it is known whether the mind works. */
+    @Test fun workshopFollowed() {
+        val mind = ModelFile(ModelKind.Chat, Sample.sized("gemma-4-12B-it-qat-UD-Q4_K_XL.gguf", 6_716_356_800), true)
+        val done = ArrayList<String>()
+        val messages = Messages()
+        var state by mutableStateOf(workshop.copy(engine = LlmState.Asleep, importing = ModelImport(0.37f, name = "Gemma 4 · 12B", nth = 2, of = 3)))
+        shot(
+            "workshop-followed",
+            then = {
+                says("Αντιγράφω το Gemma 4 · 12B… 37%")
+                says("Αρχείο 2 από 3. ")
+                // The same file is not asked for again.
+                rule.onNodeWithText("Έρχεται…").performSemanticsAction(SemanticsActions.OnClick)
+                rule.mainClock.advanceTimeBy(1_500)
+                says("αρχείο gemma-4-12B-it-qat-UD-Q4_K_XL.gguf", times = 0)
+                assertEquals("Το Gemma 4 · 12B αντιγράφεται ήδη.", messages.current?.text)
+                rule.onNodeWithText("Ακύρωση").performSemanticsAction(SemanticsActions.OnClick)
+                assertEquals(listOf("cancel") to "Σταμάτησα την αντιγραφή.", done to messages.current?.text)
+
+                state = state.copy(
+                    models = Sample.models.filter { it.kind == ModelKind.Speech } + mind,
+                    importing = ModelImport(1f, arrived = true, model = mind), waiting = mind.name,
+                )
+                fun now(name: String) {
+                    rule.mainClock.advanceTimeBy(1_500)
+                    Shots.take(rule, "workshop-followed-$name")
+                }
+                now("waiting")
+                // In the card at the top, and in the row of the mind.
+                says("Ανοίγει μόλις τελειώσει αυτό που κάνει τώρα ο άλλος νους…", times = 2)
+                state = state.copy(engine = LlmState.Waking(0.6f, mind.file), waiting = null)
+                now("waking")
+                says("Ανοίγει… 60%", times = 2)
+                says("Ρώτα το κάτι", times = 0)
+                says("Το αρχείο στις «Λήψεις» δεν χρειάζεται πια.", times = 0)
+                state = state.copy(engine = LlmState.Failed("x", mind.file), troubles = mapOf(mind.name to "Δεν φτάνει η μνήμη του κινητού."))
+                now("failed")
+                says("Δεν φτάνει η μνήμη του κινητού.", times = 2)
+                says("Το αρχείο στις «Λήψεις» δεν χρειάζεται πια.", times = 0)
+                state = state.copy(engine = LlmState.Ready(loaded.copy(file = mind.file)), troubles = emptyMap(), paces = mapOf(mind.name to tuning))
+                now("ready")
+                says("Άνοιξε και είναι έτοιμο, γράφει 24 σύμβολα το δευτερόλεπτο", times = 2)
+                says("Το αρχείο στις «Λήψεις» δεν χρειάζεται πια.")
+                rule.onNodeWithText("Ρώτα το κάτι").performSemanticsAction(SemanticsActions.OnClick)
+                assertEquals("ask", done.last())
+                // The phone has taken it out of its memory: the one in use says so, and is not without a word.
+                state = state.copy(engine = LlmState.Asleep)
+                now("asleep")
+                says("Κοιμάται, και ανοίγει με την πρώτη ερώτηση. Εδώ γράφει 24 σύμβολα το δευτερόλεπτο", times = 2)
+                // Somebody has chosen another one meanwhile.
+                state = state.copy(models = Sample.models + mind.copy(active = false))
+                now("other")
+                says("Στο μεταξύ διάλεξες άλλο. Πάτα το όνομά του στη λίστα, και απαντά αυτό.")
+            },
+        ) {
+            CompositionLocalProvider(LocalMessages provides messages) {
+                WorkshopContent(state, ModelActions(thinkAlong = { _, _ -> }), WorkshopActions(cancelImport = { done += "cancel" }, ask = { done += "ask" }))
+            }
+        }
+    }
+
+    /** What has happened with the models can be handed over, for whoever is to find out why one of them does not work. */
+    @Test fun workshopDetails() {
+        var handed = 0
+        shot(
+            "workshop-details",
+            then = {
+                says("Δεν έχει μέσα τίποτα από τις συνομιλίες σου.")
+                rule.onNodeWithText("Αντιγραφή στοιχείων").performSemanticsAction(SemanticsActions.OnClick)
+                assertEquals(1, handed)
+                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 9_000f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                Shots.take(rule, "workshop-details-below")
+            },
+        ) { WorkshopContent(workshop, ModelActions(), WorkshopActions(details = { handed++ })) }
     }
 
     /** One of them does not work on this phone, and the other one is being tried. */

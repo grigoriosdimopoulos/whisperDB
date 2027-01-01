@@ -37,17 +37,21 @@ class MnemeApp : Application() {
         super.onCreate()
         if (!isMain) return
         scope.get().launch {
-            models.get().cleanUp()
+            models.get().cleanUp(before = started)
+            importer.get().takeUp()
             dialogues.get().rescueLostRecordings(before = started)
             processor.get().start()
         }
         // A new model is tried at once: then the person sees that it works. A new mind is also measured before the first question.
         scope.get().launch {
             importer.get().arrived.collect { model ->
-                when (model.kind) {
-                    ModelKind.Chat -> if (model.active) llm.get().open(model.file)
-                    // It may have to wait for a long conversation, and what arrives after it does not wait with it.
-                    ModelKind.Speech -> launch { tryout.get().welcome(model) }
+                // Each of them may take its time, and what arrives after it does not wait with it.
+                launch {
+                    when (model.kind) {
+                        // Somebody may have chosen another one in the meantime, and that one is being opened already.
+                        ModelKind.Chat -> if (models.get().active(ModelKind.Chat) == model.file) llm.get().open(model.file)
+                        ModelKind.Speech -> tryout.get().welcome(model)
+                    }
                 }
             }
         }

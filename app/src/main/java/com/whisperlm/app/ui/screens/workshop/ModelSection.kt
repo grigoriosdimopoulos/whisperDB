@@ -5,7 +5,9 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -44,6 +46,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -71,9 +75,12 @@ import com.whisperlm.app.ui.components.GlyphButton
 import com.whisperlm.app.ui.components.Glyphs
 import com.whisperlm.app.ui.components.InkButton
 import com.whisperlm.app.ui.components.InkChip
+import com.whisperlm.app.ui.components.InkSheet
 import com.whisperlm.app.ui.components.LocalMessages
 import com.whisperlm.app.ui.components.Messages
 import com.whisperlm.app.ui.components.SettingSwitch
+import com.whisperlm.app.ui.components.SheetAction
+import com.whisperlm.app.ui.components.SheetTitle
 import com.whisperlm.app.ui.components.halo
 import com.whisperlm.app.ui.components.membrane
 import com.whisperlm.app.ui.components.rememberPulse
@@ -108,10 +115,22 @@ fun rememberModelActions(
 ): ModelActions {
     val context = LocalContext.current
     val messages = LocalMessages.current
-    val files = rememberLauncherForActivityResult(remember { PickFromDownloads() }) { if (it.isNotEmpty()) add(it) }
+    // Also when there is none among them: whoever believes to have chosen a file has to hear that it did not come.
+    val files = rememberLauncherForActivityResult(remember { PickFromDownloads() }, add)
     return remember(context, messages) {
-        // Model files have no type of their own that every phone knows.
-        ModelActions({ files.launch(arrayOf("*/*")) }, { openInBrowser(context, it, messages) }, activate, delete, tryOut, listenAlong, judge, thinkAlong)
+        var last = 0L
+        val pick = {
+            // A finger that comes down twice would open two lists, one on top of the other.
+            val now = SystemClock.uptimeMillis()
+            if (now - last > 1_000) {
+                last = now
+                // Model files have no type of their own that every phone knows.
+                files.launch(arrayOf("*/*"))
+                // The list belongs to the phone. This stands in front of it, for whoever would only mark a file and wait.
+                Toast.makeText(context, "Πάτα μία φορά πάνω στο όνομα του αρχείου", Toast.LENGTH_LONG).show()
+            }
+        }
+        ModelActions(pick, { openInBrowser(context, it, messages) }, activate, delete, tryOut, listenAlong, judge, thinkAlong)
     }
 }
 
@@ -136,6 +155,7 @@ private fun openInBrowser(context: Context, model: Recommended, messages: Messag
 /**
  * One sense of the app: the models it has, the one in use, and others that are worth trying.
  *
+ * @param coming what the file is called that is being copied into the app just now, null when there is none
  * @param dull there is something much better than the one in use, which is worth saying
  * @param notes what this phone has found out about its hearing models, by the name of their file
  * @param trying the one that is being tried right now
@@ -149,7 +169,7 @@ private fun openInBrowser(context: Context, model: Recommended, messages: Messag
  */
 @Composable
 fun ModelSection(
-    kind: ModelKind, models: List<ModelFile>, busy: Boolean, actions: ModelActions, dull: Boolean = false, notes: Map<String, EarNote> = emptyMap(), trying: Trying? = null,
+    kind: ModelKind, models: List<ModelFile>, coming: String?, actions: ModelActions, dull: Boolean = false, notes: Map<String, EarNote> = emptyMap(), trying: Trying? = null,
     occupied: Boolean = false, foreign: Boolean = false, council: Set<String> = emptySet(), judges: Boolean = false,
     engine: LlmState = LlmState.Asleep, troubles: Map<String, String> = emptyMap(), paces: Map<String, Tuning> = emptyMap(), waiting: String? = null,
     news: @Composable () -> Unit = {},
@@ -157,6 +177,7 @@ fun ModelSection(
     val own = models.filter { it.kind == kind }
     val color = if (kind == ModelKind.Speech) Ink.Teal else Ink.Gold
     var forget by remember { mutableStateOf<ModelFile?>(null) }
+    var wish by remember { mutableStateOf<Recommended?>(null) }
     var more by rememberSaveable { mutableStateOf(false) }
     // After a visit to the browser the next step lights up, until a file is here that was not here then.
     var before by rememberSaveable { mutableStateOf<String?>(null) }
@@ -164,6 +185,7 @@ fun ModelSection(
     val visited = before?.split('/')?.let { was -> own.all { it.name in was } } == true
     LaunchedEffect(visited) { if (!visited) before = null }
     // A file may come in the place of one that is here, under the same name. Once a copy begins, the step has been taken.
+    val busy = coming != null
     LaunchedEffect(busy) { if (busy) before = null }
     val known = remember(own) { own.associateWith { Recommended.of(it) } }
     // What is on the phone already is not offered again, unless the advice under it is to fetch its file once more.
@@ -202,7 +224,7 @@ fun ModelSection(
                         val join = actions.listenAlong?.takeIf { !model.active && first != null }
                         Experience(model, notes[model.name] ?: EarNote(), trying, tryOut?.let { { it(model) } }, waits, color, joined, join?.let { { it(model, !joined) } })
                     } else {
-                        Opening(engine.takeIf { it.who?.name == model.name }, waiting == model.name, troubles[model.name], paces[model.name], color)
+                        doing(model, engine, waiting == model.name, troubles[model.name], paces[model.name], color, Ink.Faint)?.let { Doing(it) }
                         actions.thinkAlong?.takeIf { !model.active && first != null }?.let { join ->
                             val joined = model.name in council
                             val full = own.count { !it.active && it.name in council } >= ModelStore.MOST_MINDS - 1
@@ -246,12 +268,18 @@ fun ModelSection(
                 )
             }
             if (offered) {
-                val others = if (kind == ModelKind.Speech) "Αυτά δεν είναι ακόμα στο κινητό. Πάτα ένα για να το κατεβάσεις με τον περιηγητή" else "Αυτοί δεν είναι ακόμα στο κινητό. Πάτα έναν για να τον κατεβάσεις με τον περιηγητή"
-                Step(1, if (own.isEmpty()) "Κατέβασε ένα με τον περιηγητή" else others, color)
+                val others = if (kind == ModelKind.Speech) {
+                    "Αυτά δεν είναι ακόμα μέσα στην εφαρμογή. Πάτα ένα για να το κατεβάσεις, ή για να μου το δώσεις αν το έχεις ήδη κατεβάσει"
+                } else {
+                    "Αυτοί δεν είναι ακόμα μέσα στην εφαρμογή. Πάτα έναν για να τον κατεβάσεις, ή για να μου τον δώσεις αν τον έχεις ήδη κατεβάσει"
+                }
+                Step(1, if (own.isEmpty()) "Πάτα ένα για να το κατεβάσεις, ή για να μου το δώσεις αν το έχεις ήδη κατεβάσει" else others, color)
             }
-            for (option in leading) Suggestion(option, errors(option), color) { download(option) }
+            val fetched = { option: Recommended -> visited && option.fileName == wanted }
+            val ask = { option: Recommended -> if (option.title == coming) messages.show("Το ${option.title} αντιγράφεται ήδη.", Glyphs.Import) else wish = option }
+            for (option in leading) Suggestion(option, errors(option), color, fetched(option), option.title == coming) { ask(option) }
             AnimatedVisibility(more, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                Column { for (option in others) Suggestion(option, errors(option), color) { download(option) } }
+                Column { for (option in others) Suggestion(option, errors(option), color, fetched(option), option.title == coming) { ask(option) } }
             }
             if (others.isNotEmpty() && !more) {
                 Row(
@@ -269,16 +297,33 @@ fun ModelSection(
                     Modifier.padding(start = 40.dp, end = 16.dp, top = 6.dp, bottom = 2.dp), style = MaterialTheme.typography.labelSmall, color = Ink.Faint,
                 )
             }
-            if (offered) Step(2, if (visited && wanted.isNotEmpty()) "Όταν κατέβει ολόκληρο, γύρνα εδώ και διάλεξε το αρχείο $wanted" else "Γύρνα εδώ και διάλεξε το αρχείο", color)
+            if (offered) {
+                Step(
+                    2,
+                    if (visited && wanted.isNotEmpty()) {
+                        "Όταν κατέβει ολόκληρο, πάτα «Επιλογή αρχείου» και μετά μία φορά πάνω στο $wanted"
+                    } else {
+                        "Τις «Λήψεις» του κινητού δεν τις βλέπω από εδώ. Πάτα «Επιλογή αρχείου» και μετά μία φορά πάνω στο όνομα του αρχείου"
+                    },
+                    color,
+                )
+            }
             news()
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val lit = visited && !busy
                 val phase = rememberPulse(2_600)
                 InkButton(
-                    "Επιλογή αρχείου", actions.pick, Modifier.weight(1f).then(if (lit) Modifier.signalEdge(color, 30.dp, phase) else Modifier), icon = Glyphs.Import, enabled = !busy,
+                    "Επιλογή αρχείου", actions.pick, Modifier.weight(1f).then(if (lit) Modifier.signalEdge(color, 30.dp, phase) else Modifier), icon = Glyphs.Import,
                     style = if (own.isEmpty() || dull || visited) ButtonStyle.Signal else ButtonStyle.Quiet,
                 )
             }
+        }
+    }
+    wish?.let { option ->
+        InkSheet({ wish = null }) { close ->
+            SheetTitle(option.title, "${option.size.replace(' ', '\u00A0')}, αρχείο ${option.fileName}")
+            SheetAction(Glyphs.Check, "Το έχω ήδη κατεβάσει", { close(actions.pick) }, "Ανοίγει η λίστα με τις «Λήψεις» σου. Πάτα μία φορά πάνω στο όνομα του αρχείου, και τα υπόλοιπα τα κάνω εγώ.")
+            SheetAction(Glyphs.Import, "Κατέβασέ το τώρα", { close { download(option) } }, "Ανοίγει ο περιηγητής και το κατεβάζει. Όταν τελειώσει, γύρνα εδώ και πάτα ξανά το όνομά του.")
         }
     }
     forget?.let { model ->
@@ -312,11 +357,17 @@ private fun Step(number: Int, text: String, color: Color) {
     }
 }
 
-/** A model to try: a touch opens its file in the browser, which downloads it. [errors] are its wrong words in a hundred, when that is worth saying. */
+/**
+ * A model to try: a touch asks whether its file is on the phone already or is to be downloaded.
+ *
+ * @param errors its wrong words in a hundred, when that is worth saying
+ * @param fetched the browser was asked for it just now
+ * @param coming its file is on its way into the app
+ */
 @Composable
-private fun Suggestion(option: Recommended, errors: Int?, color: Color, onClick: () -> Unit) {
+private fun Suggestion(option: Recommended, errors: Int?, color: Color, fetched: Boolean, coming: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp).touchable(RoundedCornerShape(18.dp), "Άνοιγμα στον περιηγητή", glow = color, onClick = onClick)
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp).touchable(RoundedCornerShape(18.dp), if (coming) null else "Προσθήκη", glow = color, onClick = onClick)
             .padding(start = 34.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -325,11 +376,12 @@ private fun Suggestion(option: Recommended, errors: Int?, color: Color, onClick:
             Text("${option.title} · ${option.size.replace(' ', '\u00A0')}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
             errors?.let { Text(mistakes(it), style = MaterialTheme.typography.bodySmall, color = color) }
             Text(option.why, style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
+            if (fetched) Text("Όταν κατέβει ολόκληρο, πάτα εδώ για να μου το δώσεις.", Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = color)
         }
-        // Like the sign of a download everywhere else: nobody is to take this for one that is here and can be chosen.
+        // Nobody is to take this for one that is in the app and only has to be chosen.
         Column(Modifier.padding(start = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Glyphs.Import, null, Modifier.size(20.dp), tint = color)
-            Text("Λήψη", style = MaterialTheme.typography.labelSmall, color = color)
+            Icon(if (coming) Glyphs.Import else Glyphs.Plus, null, Modifier.size(20.dp), tint = color)
+            Text(if (coming) "Έρχεται…" else "Προσθήκη", style = MaterialTheme.typography.labelSmall, color = color)
         }
     }
 }
@@ -361,26 +413,43 @@ private fun ModelRow(model: ModelFile, title: String?, errors: Int?, color: Colo
     }
 }
 
+/** What there is to say about a model on this phone. [progress] is null when something is going on of which nobody can say how far it is. */
+private class Doing(val text: String, val color: Color, val working: Boolean = false, val progress: Float? = null, val bad: Boolean = false)
+
+@Composable
+private fun Doing(it: Doing, modifier: Modifier = Modifier) {
+    Text(it.text, modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = it.color)
+    if (it.working) AxonProgress(it.progress, Modifier.padding(top = 2.dp, bottom = 4.dp), it.color, 4.dp)
+}
+
 /**
  * Whether a mind works on this phone: what is being done with it right now, what went wrong, and how fast it is.
+ * About the one in use there always is something to say.
  *
- * @param engine what the engine does, if it does it with this one
+ * @param engine what the engine does, with this one or with another
  * @param waits it has been chosen, and something else has to be finished first
+ * @param color for what is going on, and [quiet] for what is only worth knowing
  */
-@Composable
-private fun Opening(engine: LlmState?, waits: Boolean, trouble: String?, pace: Tuning?, color: Color) {
+private fun doing(model: ModelFile, engine: LlmState, waits: Boolean, trouble: String?, pace: Tuning?, color: Color, quiet: Color): Doing? {
     val speed = pace?.let { if (it.gpuWins) it.gpuOutputSpeed else it.outputSpeed }?.let { "γράφει ${number(it)} σύμβολα το δευτερόλεπτο" }
-    val working = engine is LlmState.Waking || engine is LlmState.Tuning
-    val queued = waits && !working && engine !is LlmState.Ready
-    val text = when {
-        engine is LlmState.Waking -> "Ανοίγει… ${(engine.progress * 100).toInt()}%"
-        engine is LlmState.Tuning -> "Άνοιξε. Μετράω πόσο γρήγορα γράφει…"
-        engine is LlmState.Ready -> listOfNotNull("Άνοιξε και είναι έτοιμο", speed).joinToString(", ")
-        queued -> "Ανοίγει μόλις τελειώσει αυτό που κάνει τώρα ο άλλος νους…"
-        else -> trouble ?: speed?.let { "Εδώ $it" } ?: return
+    val own = engine.takeIf { it.who?.name == model.name }
+    return when {
+        own is LlmState.Waking -> Doing("Ανοίγει… ${(own.progress * 100).toInt()}%", color, true, own.progress)
+        own is LlmState.Tuning -> Doing("Άνοιξε. Μετράω πόσο γρήγορα γράφει…", color, true)
+        own is LlmState.Ready -> Doing(listOfNotNull("Άνοιξε και είναι έτοιμο", speed).joinToString(", "), color)
+        waits -> Doing("Ανοίγει μόλις τελειώσει αυτό που κάνει τώρα ο άλλος νους…", color, true)
+        trouble != null -> Doing(trouble, Ink.Coral, bad = true)
+        model.active -> Doing(listOfNotNull("Κοιμάται, και ανοίγει με την πρώτη ερώτηση.", speed?.let { "Εδώ $it" }).joinToString(" "), quiet)
+        else -> speed?.let { Doing("Εδώ $it", quiet) }
     }
-    Text(text, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = if (working || queued || engine is LlmState.Ready) color else if (trouble != null) Ink.Coral else Ink.Faint)
-    if (working || queued) AxonProgress((engine as? LlmState.Waking)?.progress, Modifier.padding(top = 2.dp, bottom = 4.dp), color, 4.dp)
+}
+
+/** The same for a hearing model that has just come in. */
+private fun doing(model: ModelFile, trying: Trying?, trial: Trial?): Doing = when {
+    trying?.model == model.name -> Doing("Το δοκιμάζω τώρα: ακούει τρεις έτοιμες προτάσεις…", Ink.Teal, true, trying.fraction)
+    trial == null -> Doing("Η δοκιμή του αρχίζει μόλις είναι ελεύθερο το κινητό.", Ink.PaleGold)
+    trial.failed(model.sharp) || trial.hurt > 0 -> Doing(trialInWords(trial, model.sharp), Ink.Coral, bad = true)
+    else -> Doing(trialInWords(trial, model.sharp), Ink.Teal)
 }
 
 private fun mistakes(inAHundred: Int) = "${Format.count(inAHundred, "λάθος", "λάθη")} στις 100 λέξεις"
@@ -489,52 +558,80 @@ private fun LivingDot(on: Boolean, color: Color) {
 }
 
 /**
- * A file on its way in, and then how it ended.
+ * A file on its way in, then how that ended, and then what becomes of the model: whoever has chosen a file waits for that, and looks here.
  *
+ * @param pick asks for a file once more
  * @param within the section where the file was asked for. There the card comes into view by itself.
+ * @param ask leads to where a mind can be asked something, null where there is no such way
  */
 @Composable
-fun ImportCard(state: ModelImport?, cancel: () -> Unit, dismiss: () -> Unit, within: ModelKind? = null) {
-    val last = lastOf(state)
+fun ImportCard(state: WorkshopState, cancel: () -> Unit, dismiss: () -> Unit, pick: () -> Unit, within: ModelKind? = null, ask: (() -> Unit)? = null) {
+    val news = state.importing
+    val last = lastOf(news)
+    val messages = LocalMessages.current
     val place = remember { BringIntoViewRequester() }
-    LaunchedEffect(state == null, state?.error, state?.arrived) {
-        if (state == null || within == null) return@LaunchedEffect
+    LaunchedEffect(news == null, news?.round, news?.error, news?.arrived) {
+        if (news == null || within == null) return@LaunchedEffect
         // It has its full height only when it has come in.
         delay(400)
         place.bringIntoView()
     }
-    AnimatedVisibility(state != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+    // It grows with what is said at the end. Whoever is looking at it sees all of that, and nobody else is taken away from where they are.
+    var seen by remember { mutableStateOf(false) }
+    LaunchedEffect(state.engine::class, state.trying == null) {
+        delay(400)
+        if (seen) place.bringIntoView()
+    }
+    AnimatedVisibility(news != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
         val shown = last ?: return@AnimatedVisibility
+        // As it is now, and not as it was when it came in: another one may be in use by this time.
+        val came = shown.model?.takeIf { shown.arrived }?.let { model -> state.models?.firstOrNull { it.kind == model.kind && it.name == model.name } ?: model }
+        val fate = when (came?.kind) {
+            ModelKind.Chat -> doing(came, state.engine, state.waiting == came.name, state.troubles[came.name], state.paces[came.name], Ink.Gold, Ink.PaleGold)
+                .takeIf { came.active || it?.working == true || it?.bad == true } ?: Doing("Στο μεταξύ διάλεξες άλλο. Πάτα το όνομά του στη λίστα, και απαντά αυτό.", Ink.PaleGold)
+            ModelKind.Speech -> doing(came, state.trying, state.notes[came.name]?.trial)
+            null -> null
+        }
         Glass(
-            Modifier.fillMaxWidth().then(if (within != null) Modifier.padding(horizontal = 14.dp, vertical = 6.dp).bringIntoViewRequester(place) else Modifier),
-            accent = if (shown.error != null) Ink.Coral else Ink.Gold,
+            Modifier.fillMaxWidth().then(if (within != null) Modifier.onGloballyPositioned { seen = !it.boundsInRoot().isEmpty }.padding(horizontal = 14.dp, vertical = 6.dp).bringIntoViewRequester(place) else Modifier),
+            accent = if (shown.error != null || fate?.bad == true) Ink.Coral else Ink.Gold,
         ) {
-            Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(start = 16.dp, end = if (shown.copying) 16.dp else 4.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (shown.error != null) {
                         Text(shown.error, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                        if (shown.again) InkButton("Διάλεξε ξανά", pick, Modifier.padding(top = 4.dp), icon = Glyphs.Import)
                     } else if (shown.arrived) {
-                        val came = shown.model
                         Text(if (came == null) "Αντιγράφηκε" else "Αντιγράφηκε το ${Recommended.title(came)}", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
-                        if (came != null && within != null) {
-                            val where = when {
-                                came.kind == ModelKind.Chat && within == ModelKind.Chat -> "Ήρθε σε χρήση και ανοίγει τώρα. Πιο πάνω, κάτω από το όνομά του, γράφει αν δουλεύει εδώ."
-                                came.kind == ModelKind.Chat -> "Είναι μοντέλο συνομιλίας. Το έβαλα πιο κάτω, στον Νοῦ."
-                                within == ModelKind.Speech -> "Ήρθε σε χρήση και δοκιμάζεται τώρα. Πιο πάνω, κάτω από το όνομά του, γράφει αν δουλεύει εδώ."
-                                else -> "Είναι μοντέλο ακοής. Το έβαλα πιο πάνω, στην Ἀκοή."
-                            }
-                            Text(where, style = MaterialTheme.typography.bodySmall, color = Ink.PaleGold)
+                        if (came != null && within != null && came.kind != within) {
+                            Text(
+                                if (came.kind == ModelKind.Chat) "Είναι μοντέλο συνομιλίας. Το έβαλα πιο κάτω, στον Νοῦ." else "Είναι μοντέλο ακοής. Το έβαλα πιο πάνω, στην Ἀκοή.",
+                                style = MaterialTheme.typography.bodySmall, color = Ink.PaleGold,
+                            )
                         }
+                        fate?.let { Doing(it) }
                         if (shown.mended > 0) {
                             Text("Είχε ${Format.count(shown.mended, "χαλασμένο κομμάτι", "χαλασμένα κομμάτια")}. Το διόρθωσα από το προηγούμενο αρχείο σου.", style = MaterialTheme.typography.bodySmall, color = Ink.Teal)
                         }
-                        Text("Το αρχείο στις «Λήψεις» δεν χρειάζεται πια. Μπορείς να το σβήσεις για να ελευθερωθεί χώρος.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
+                        if (fate == null || !fate.working && !fate.bad) {
+                            Text("Το αρχείο στις «Λήψεις» δεν χρειάζεται πια. Μπορείς να το σβήσεις για να ελευθερωθεί χώρος.", style = MaterialTheme.typography.bodySmall, color = Ink.Soft)
+                        }
+                        if (ask != null && came?.active == true && (state.engine as? LlmState.Ready)?.who?.name == came.name) InkButton("Ρώτα το κάτι", ask, Modifier.padding(top = 4.dp), icon = Glyphs.Oracle)
                     } else {
-                        Text("Αντιγράφω το μοντέλο… ${(shown.fraction * 100).toInt()}%", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
+                        Text("Αντιγράφω το ${shown.name.ifEmpty { "μοντέλο" }}… ${(shown.fraction * 100).toInt()}%", style = MaterialTheme.typography.titleSmall, color = Ink.Text)
                         AxonProgress(shown.fraction, thickness = 5.dp)
+                        Text(
+                            (if (shown.of > 1) "Αρχείο ${shown.nth} από ${shown.of}. " else "") + "Μπορείς να κάνεις άλλα στο μεταξύ, συνεχίζω και όταν φύγεις από εδώ.",
+                            style = MaterialTheme.typography.bodySmall, color = Ink.Soft,
+                        )
+                        // In words: what ends here would have to be begun from the start.
+                        InkChip("Ακύρωση", icon = Glyphs.Close) {
+                            cancel()
+                            messages.show("Σταμάτησα την αντιγραφή.", Glyphs.Close)
+                        }
                     }
                 }
-                GlyphButton(Glyphs.Close, if (shown.copying) "Ακύρωση" else "Κλείσιμο", if (shown.copying) cancel else dismiss, tint = Ink.Faint)
+                if (!shown.copying) GlyphButton(Glyphs.Close, "Κλείσιμο", dismiss, tint = Ink.Faint)
             }
         }
     }

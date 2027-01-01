@@ -8,14 +8,19 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.whisperlm.app.core.Notifications
 import com.whisperlm.app.core.Wakefulness
+import com.whisperlm.app.ml.llm.LlmState
+import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.processing.KeepAlive
 import com.whisperlm.app.processing.Progress
 import com.whisperlm.app.processing.RecordingState
 import com.whisperlm.app.processing.Stage
 import com.whisperlm.app.processing.Trying
+import com.whisperlm.app.processing.fetching
 import com.whisperlm.app.processing.goToForeground
 import com.whisperlm.app.processing.goingOn
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -66,6 +71,40 @@ class KeepAliveTest {
         assertEquals("Δοκιμάζω το μοντέλο ακοής", title(goingOn(emptyMap(), Trying("large.gguf", 0.5f))))
         assertEquals("Γράφω όσα ειπώθηκαν", title(goingOn(mapOf(7L to writing), Trying("large.gguf"))))
         assertNull(goingOn(emptyMap(), null))
+        // Before both of them comes a file that somebody has just handed over, for as long as it is being copied.
+        assertNull(goingOn(mapOf(7L to writing), Trying("large.gguf"), ModelImport(0.2f, name = "Gemma 4 · 12B")))
+        assertEquals(writing, goingOn(mapOf(7L to writing), null, ModelImport(1f, arrived = true)))
+    }
+
+    /** A model on its way in, or one that is being opened, is told of when there is no conversation to tell of. */
+    @Test fun theNotificationSaysWhatBecomesOfAModel() {
+        val mind = File("/models/gemma-3-1b-it-qat-Q4_0.gguf")
+        assertEquals("Αντιγράφω το Gemma 4 · 12B" to 0.37f, fetching(ModelImport(0.37f, name = "Gemma 4 · 12B"), LlmState.Waking(0.2f, mind)))
+        assertEquals("Αντιγράφω το μοντέλο" to 0f, fetching(ModelImport(0f), LlmState.Asleep))
+        assertEquals("Ανοίγει το gemma-3-1b-it-qat-Q4_0" to 0.2f, fetching(ModelImport(1f, arrived = true), LlmState.Waking(0.2f, mind)))
+        assertEquals("Μετράω πόσο γρήγορα γράφει το gemma-3-1b-it-qat-Q4_0" to null, fetching(null, LlmState.Tuning(mind)))
+        for (still in listOf(LlmState.Asleep, LlmState.Missing, LlmState.Failed("x", mind))) assertNull(fetching(ModelImport(0f, "x"), still))
+
+        val shown = Notifications(ApplicationProvider.getApplicationContext()).fetching("Αντιγράφω το Gemma 4 · 12B", 0.37f).extras
+        assertEquals("Αντιγράφω το Gemma 4 · 12B", shown.getCharSequence(NotificationCompat.EXTRA_TITLE).toString())
+        assertEquals(listOf(100, 37), listOf(shown.getInt(NotificationCompat.EXTRA_PROGRESS_MAX), shown.getInt(NotificationCompat.EXTRA_PROGRESS)))
+    }
+
+    /** Copying a file keeps the app alive, but nobody has to wait for it. */
+    @Test fun aCopyLastsWithoutKeepingThePhoneBusy() = runTest {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val keepAlive = KeepAlive(context, Wakefulness(context))
+        val copied = CompletableDeferred<Int>()
+        val copy = async { keepAlive.whileFetching { copied.await() } }
+        runCurrent()
+        assertEquals(false to true, keepAlive.busy.value to keepAlive.lasting.value)
+        assertEquals("com.whisperlm.app.processing.ProcessingService", shadowOf(context).nextStartedService.component?.className)
+        // A conversation that begins and ends next to it changes nothing for the copy.
+        keepAlive.whileWorking { assertEquals(true to true, keepAlive.busy.value to keepAlive.lasting.value) }
+        assertEquals(false to true, keepAlive.busy.value to keepAlive.lasting.value)
+        copied.complete(7)
+        assertEquals(7, copy.await())
+        assertEquals(false to false, keepAlive.busy.value to keepAlive.lasting.value)
     }
 
     /** A trial may still run when a conversation begins: the end of one is not the end of both. */
