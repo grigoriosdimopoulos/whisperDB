@@ -223,8 +223,8 @@ class LlmEngine @Inject constructor(
     }
 
     /**
-     * Somebody has just chosen [who]: it is opened and measured now, whatever has happened with it before. An answer that
-     * is being written is finished first. Of several that were chosen meanwhile only the last one is opened.
+     * Somebody has just chosen [who]: it is opened and measured now, whatever has happened with it before. What somebody
+     * has asked for is finished first, and everything else gives way. Of several that were chosen only the last one is opened.
      */
     suspend fun open(who: File): Boolean {
         val choice = choices.incrementAndGet()
@@ -452,12 +452,11 @@ class LlmEngine @Inject constructor(
             distrustGpuAfterCrash()
             val tuning = settings.tuning(file.name)?.let(Tuning::parse)?.takeIf { it.fileSize == file.length() && it.measured }
             val wantGpu = settings.current().gpu == GpuMode.Auto && tuning?.gpuWins == true && runtime.initGpu() != null
-            if (!load(file, tuning, wantGpu) && !(wantGpu && load(file, tuning, false))) return false
+            if (!load(file, tuning, wantGpu, givesWay = measure) && !(wantGpu && load(file, tuning, false, givesWay = measure))) return false
         }
 
-        // While a recording is being written down, a measurement would only show how busy the phone is. And whoever has been chosen
-        // meanwhile does not have to wait for it.
-        if (measure && loaded?.tuning == null && !keepAlive.busy.value && _waiting.value == null) {
+        // While a recording is being written down, a measurement would only show how busy the phone is.
+        if (measure && loaded?.tuning == null && !keepAlive.busy.value && !outdone(file)) {
             _state.value = LlmState.Tuning(file)
             tuneThreads(file)?.let { found ->
                 settings.setTuning(file.name, found.serialize())
@@ -468,6 +467,9 @@ class LlmEngine @Inject constructor(
         _state.value = LlmState.Ready(loaded!!)
         return true
     }
+
+    /** Another one has been chosen in the place of this one. */
+    private fun outdone(file: File): Boolean = _waiting.value.let { it != null && it != file }
 
     private fun fail(file: File, reason: String) {
         _troubles.update { it + (file.name to reason) }
@@ -482,7 +484,8 @@ class LlmEngine @Inject constructor(
         settings.tuning(name)?.let(Tuning::parse)?.let { settings.setTuning(name, it.copy(gpu = Tuning.GpuResult.Crashed).serialize()) }
     }
 
-    private suspend fun load(file: File, tuning: Tuning?, gpu: Boolean): Boolean {
+    /** [givesWay]: nobody waits for an answer of this one, and when another is chosen meanwhile, it is not opened to the end. */
+    private suspend fun load(file: File, tuning: Tuning?, gpu: Boolean, givesWay: Boolean): Boolean {
         _state.value = LlmState.Waking(0f, file)
         val light = !gpu && light(file.length(), phoneMemory(), settings.spares(file.name))
         if (gpu) settings.setGpuInUse(file.name)
@@ -493,14 +496,14 @@ class LlmEngine @Inject constructor(
             object : LlamaNative.LoadListener {
                 override fun onProgress(fraction: Float): Boolean {
                     _state.value = LlmState.Waking(fraction, file)
-                    return true
+                    return !(givesWay && outdone(file))
                 }
             },
         )?.let { String(it) }
         if (error != null) {
             guard.end(CrashGuard.Work.Waking)
             loaded = null
-            fail(file, explain(error))
+            if (error == "cancelled") _state.value = LlmState.Asleep else fail(file, explain(error))
             return false
         }
         val (name, description, device) = String(LlamaNative.nativeInfoText(), Charsets.UTF_8).split('\n')
