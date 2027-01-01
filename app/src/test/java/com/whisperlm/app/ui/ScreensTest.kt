@@ -165,14 +165,15 @@ class ScreensTest {
     @Test fun oracleTogether() = shot(
         "oracle-together", Tab.Oracle,
         then = {
-            says("Τον τελευταίο λόγο έχει το Gemma 4 · E4B")
+            says("Το Gemma 4 · E4B διαλέγει την πιο σωστή απάντηση")
             says("Nemotron 3.5 Bolt · E4B:")
             says("Η Ελένη, γιατί δεν τρώει γαλακτοκομικά.")
             says("Το κατσικίσιο γάλα το πίνει η Ελένη.")
+            says("Το κατσικίσιο γάλα είναι για την Ελένη.")
         },
     ) {
-        val drafts = listOf(Thinking.Draft("Nemotron 3.5 Bolt · E4B", "Η Ελένη, γιατί δεν τρώει γαλακτοκομικά."), Thinking.Draft("Qwen 3.5 · 9B", "Το κατσικίσιο γάλα το πίνει η Ελένη."))
-        OracleContent(answered.copy(exchange = Exchange(Sample.chat.take(1), Thinking(Thinking.Phase.Reading, 0.5f, Sample.chat[1].sources, mind = "Gemma 4 · E4B", turn = 3, minds = 3, drafts = drafts)), busy = true), OracleActions())
+        val drafts = listOf(Thinking.Draft("Nemotron 3.5 Bolt · E4B", "Η Ελένη, γιατί δεν τρώει γαλακτοκομικά."), Thinking.Draft("Qwen 3.5 · 9B", "Το κατσικίσιο γάλα το πίνει η Ελένη."), Thinking.Draft("Gemma 4 · E4B", "Το κατσικίσιο γάλα είναι για την Ελένη."))
+        OracleContent(answered.copy(exchange = Exchange(Sample.chat.take(1), Thinking(Thinking.Phase.Reading, 0.5f, Sample.chat[1].sources, mind = "Gemma 4 · E4B", turn = 3, minds = 3, drafts = drafts, deciding = true)), busy = true), OracleActions())
     }
 
     @Test fun hearingRest() = shot("hearing-rest", Tab.Hearing) {

@@ -418,7 +418,7 @@ private fun ThinkingCard(thinking: Thinking) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp).animateContentSize(spring(0.9f, 500f)), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             thinking.mind?.let { name ->
                 Text(
-                    if (thinking.turn < thinking.minds) "Νους ${thinking.turn} από τους ${thinking.minds} · $name" else "Τον τελευταίο λόγο έχει το $name",
+                    if (thinking.deciding) "Το $name διαλέγει την πιο σωστή απάντηση" else "Νους ${thinking.turn} από τους ${thinking.minds} · $name",
                     style = MaterialTheme.typography.labelMedium, color = Ink.PaleGold,
                 )
             }
@@ -464,7 +464,7 @@ private fun ThinkingCard(thinking: Thinking) {
                 Text("$seconds″", Modifier.semantics { contentDescription = "$seconds δευτερόλεπτα" }, style = MaterialTheme.typography.labelMedium, color = Ink.Faint)
             }
             AxonProgress(thinking.fraction, thickness = 4.dp)
-            // What the others have said, until the one that has the last word begins to speak.
+            // What each of them has said, until one of the answers is chosen.
             for (draft in thinking.drafts) {
                 Column(Modifier.padding(top = 2.dp)) {
                     Text("${draft.mind}:", style = MaterialTheme.typography.labelSmall, color = Ink.Faint)

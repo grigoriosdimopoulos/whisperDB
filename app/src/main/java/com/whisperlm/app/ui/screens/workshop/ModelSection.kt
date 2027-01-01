@@ -197,7 +197,7 @@ fun ModelSection(
             if (kind == ModelKind.Speech && own.isNotEmpty()) Together(own, models.any { it.kind == ModelKind.Chat && it.active }, judges, actions)
             if (kind == ModelKind.Chat && own.size > 1 && own.any { it.active } && actions.thinkAlong != null) {
                 Text(
-                    "Όσοι σκέφτονται μαζί (ως τρεις) απαντούν με τη σειρά, ο καθένας μόνος του. Τελευταίος διαβάζει τις απαντήσεις τους αυτός που είναι σε χρήση, και γράφει τη μία που κρατάω. " +
+                    "Όσοι σκέφτονται μαζί (ως τρεις) απαντούν με τη σειρά, ο καθένας μόνος του. Μετά αυτός που είναι σε χρήση διαλέγει ποια απάντηση είναι η πιο σωστή, και αυτή κρατάω. " +
                         "Βάλε σε χρήση τον πιο δυνατό. Στη μνήμη χωράει ένας κάθε φορά, γι' αυτό ο χρόνος του καθενός προστίθεται. Δεν έχω μετρήσει πόσο λιγότερα λάθη κάνουν έτσι.",
                     Modifier.padding(start = 58.dp, end = 16.dp, top = 2.dp, bottom = 4.dp), style = MaterialTheme.typography.labelSmall, color = Ink.Faint,
                 )
