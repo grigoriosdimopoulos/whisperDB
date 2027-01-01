@@ -359,7 +359,7 @@ class Mnemosyne @Inject constructor(
                 is LlmEvent.Finished -> reason = event.stats.reason
             }
         }
-        val chosen = Regex("\\d+").find(said)?.value?.toIntOrNull()?.let { answers.getOrNull(it - 1) } ?: answers.first()
+        val chosen = PromptBuilder.chosen(said)?.let(answers::getOrNull) ?: answers.first()
         val nothing = PromptBuilder.admitsIgnorance(chosen)
         if (!nothing) {
             reply.text = below(reply.text, title + chosen)
@@ -541,8 +541,8 @@ class Mnemosyne @Inject constructor(
         const val MAX_ANSWER_TOKENS = 400
 
         /** To name one of several answers, and to ask for that. */
-        const val CHOICE_TOKENS = 8
-        const val WHICH_TOKENS = 80
+        const val CHOICE_TOKENS = 16
+        const val WHICH_TOKENS = 120
         const val SPARE_TOKENS = 32
         const val MAX_SOURCES = 3
 

@@ -56,7 +56,7 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
         // «Ποιος θα οδηγάει; Και πότε φεύγουμε;»: with both in one line, a small model often answered only the first.
         if (before != null) append("Πριν ρώτησα: «").append(before.trim()).append("»\n")
         append("Ερώτηση: ").append(question.trim()).append('\n')
-        if (answers.isNotEmpty()) return@user which("Απαντήσεις που έδωσαν", answers, "τα αποσπάσματα", "απάντηση είναι σωστή")
+        if (answers.isNotEmpty()) return@user which("Απάντηση", answers, "τα αποσπάσματα", "σωστή")
         append("Απάντησε μόνο από τα αποσπάσματα, κατευθείαν, με μία έως τρεις προτάσεις.")
         // «Ποιος δεν θα πιει;» was answered with what somebody had said: «Εγώ δεν θα πιω».
         if (Phonetics.words(question).any { Phonetics.plain(it) in WHO }) {
@@ -72,7 +72,7 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
         append("Συνομιλίες, από την πιο παλιά ως την πιο πρόσφατη:\n\n")
         excerpts.forEach { append(excerpt(it)).append('\n') }
         append("Ερώτηση: ").append(question.trim()).append('\n')
-        if (answers.isNotEmpty()) return@user which("Απαντήσεις που έδωσαν", answers, "τις συνομιλίες", "απάντηση είναι η πιο σωστή και λέει τα πιο πολλά")
+        if (answers.isNotEmpty()) return@user which("Απάντηση", answers, "τις συνομιλίες", "η πιο σωστή και λέει τα πιο πολλά")
         append("Απάντησε με δικά σου λόγια, χωρίς να αντιγράφεις τους διαλόγους. Για κάθε συνομιλία γράψε μία γραμμή που αρχίζει με «- » και λέει σε μία ή δύο προτάσεις τι συζητήθηκε και τι αποφασίστηκε.")
     }
 
@@ -80,23 +80,24 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
     fun summary(question: String, excerpts: List<Excerpt>, answers: List<String> = emptyList()) = user {
         append(if (excerpts.size > 1) "Αποσπάσματα από μια συνομιλία, με τη σειρά:\n\n" else "Μια συνομιλία:\n\n")
         excerpts.forEach { append(excerpt(it)).append('\n') }
-        if (answers.isNotEmpty()) return@user which("Συνόψεις αυτής της συνομιλίας", answers, "τη συνομιλία", "σύνοψη είναι η πιο σωστή και λέει τα πιο πολλά")
+        if (answers.isNotEmpty()) return@user which("Σύνοψη", answers, "τη συνομιλία", "η πιο σωστή και λέει τα πιο πολλά")
         append(question.trim()).append('\n').append(HOW_TO_SUM_UP)
     }
 
-    private fun StringBuilder.which(what: String, answers: List<String>, read: String, right: String) {
+    private fun StringBuilder.which(name: String, answers: List<String>, read: String, right: String) {
         // Short ones each in a line, longer ones with some space between them.
         val long = answers.any { '\n' in it.trim() }
-        append(what).append(if (long) ":\n\n" else ":\n")
-        answers.forEachIndexed { i, text -> append(i + 1).append(if (long) ")\n" else ") ").append(text.trim()).append(if (long) "\n\n" else "\n") }
-        append("Διάβασε ξανά ").append(read).append(". Ποια ").append(right).append("; Γράψε μόνο τον αριθμό της.")
+        answers.forEachIndexed { i, text -> append(name).append(' ').append(i + 1).append(if (long) ":\n" else ": ").append(text.trim()).append(if (long) "\n\n" else "\n") }
+        append("Διάβασε ξανά ").append(read).append(". Ποια ").append(name.lowercase()).append(" είναι ").append(right)
+        // Asked only for a number, it wrote 85 where the right answer was «85 ευρώ».
+        append("; Γράψε μόνο «").append(name).append("» και τον αριθμό της.")
     }
 
     /** One [part] of a conversation that is too long to be read at once, in so many [points]. */
     fun part(part: Excerpt, number: Int, of: Int, points: Int, answers: List<String> = emptyList()) = user {
         append("Το μέρος ").append(number).append(" από τα ").append(of).append(" μιας μεγάλης συνομιλίας:\n\n").append(excerpt(part))
         append('\n')
-        if (answers.isNotEmpty()) return@user which("Συνόψεις αυτού του μέρους", answers, "αυτό το μέρος", "σύνοψη είναι η πιο σωστή και λέει τα πιο πολλά")
+        if (answers.isNotEmpty()) return@user which("Σύνοψη", answers, "αυτό το μέρος", "η πιο σωστή και λέει τα πιο πολλά")
         append("Γράψε τα πιο σημαντικά από αυτό το μέρος, το πολύ ").append(NUMBERS[points] ?: points.toString())
         append(" σύντομες γραμμές που αρχίζουν με «- »: τι συζητήθηκε, τι αποφασίστηκε, τι πρέπει να γίνει, και τα ποσά, τις ώρες και τις ημερομηνίες που ειπώθηκαν.")
         append(WHO_DOES_WHAT)
@@ -172,6 +173,12 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
     }
 
     companion object {
+        private val NAMED = Regex("(?:Απάντηση|Σύνοψη)\\W*(\\d)(?!\\d)", RegexOption.IGNORE_CASE)
+        private val ONLY_A_NUMBER = Regex("\\W*(\\d)\\W*")
+
+        /** Which one was chosen, from 0, or null when that is not clear. */
+        fun chosen(said: String): Int? = (NAMED.find(said) ?: ONLY_A_NUMBER.matchEntire(said))?.groupValues?.get(1)?.toInt()?.minus(1)
+
         /** What the model is to write when it has found no answer. */
         const val IGNORANCE = "Δεν το θυμάμαι από τις συνομιλίες μας"
 

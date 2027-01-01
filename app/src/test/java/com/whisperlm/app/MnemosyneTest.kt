@@ -210,7 +210,7 @@ class MnemosyneTest {
         company()
         val id = talk("Ταξίδι", 0, listOf("Το ξενοδοχείο κάνει ογδόντα πέντε ευρώ.", "Είναι στο Μέτσοβο."))
         mind.others = mapOf("first.gguf" to { _ -> "Κάνει 58 ευρώ." }, "second.gguf" to { _ -> "Κάνει 85 ευρώ." })
-        mind.says = { text -> if ("αριθμό της" in text) "1" else "Κάνει 85 ευρώ, στο Μέτσοβο." }
+        mind.says = { text -> if ("αριθμό της" in text) "Απάντηση 1" else "Κάνει 85 ευρώ, στο Μέτσοβο." }
         val shown = CopyOnWriteArrayList<List<String>>()
         val watcher = scope.launch { mnemosyne.thinking.collect { now -> now?.let { shown += listOf(it.mind.orEmpty(), "${it.turn}/${it.minds}", it.drafts.joinToString { d -> "${d.mind}: ${d.text}" }, it.text) } } }
         for (question in listOf("Πόσο κάνει το ξενοδοχείο;", "Κάνε μου σύνοψη της τελευταίας συνομιλίας", "Τι είπαμε σήμερα;")) {
@@ -222,7 +222,8 @@ class MnemosyneTest {
             assertTrue("none of them knows what the other says", (0..2).none { "58 ευρώ" in read(it) })
             // Only after an answer of its own the last one is shown those of the others, below the same words.
             assertEquals(mind.asked[2].dropLast(1), mind.asked[3].dropLast(1))
-            assertTrue(read(3), ":\n1) Κάνει 85 ευρώ, στο Μέτσοβο.\n2) Κάνει 58 ευρώ.\n3) Κάνει 85 ευρώ.\nΔιάβασε ξανά τ" in read(3))
+            val name = if ("σύνοψη" in question) "Σύνοψη" else "Απάντηση"
+            assertTrue(read(3), "\n$name 1: Κάνει 85 ευρώ, στο Μέτσοβο.\n$name 2: Κάνει 58 ευρώ.\n$name 3: Κάνει 85 ευρώ.\nΔιάβασε ξανά τ" in read(3))
             assertTrue(read(3).commonPrefixWith(read(2)).substringBeforeLast('\n').trim().endsWith(if ("σύνοψη" in question) "Είναι στο Μέτσοβο." else "Ερώτηση: $question"))
         }
         assertEquals("the same ones are awake in the same order", listOf("first.gguf", "second.gguf", "the one in use"), mind.woken.take(3))
@@ -245,7 +246,7 @@ class MnemosyneTest {
         val id = talk("Συνέλευση", 0, List(300) { "Αυτό είναι το θέμα με αριθμό $it, και το συζητάμε πολλή ώρα για να βγει μια απόφαση." })
         val first = { text: String -> Regex("αριθμό (\\d+)").find(text)!!.groupValues[1] }
         mind.others = mapOf("first.gguf" to { text -> "- Του πρώτου για το ${first(text)}." }, "second.gguf" to { text -> "- Του δεύτερου για το ${first(text)}." })
-        mind.says = { text -> if ("αριθμό της" in text) "3)" else "- Το θέμα ${first(text)}." }
+        mind.says = { text -> if ("αριθμό της" in text) "«Σύνοψη 3»" else "- Το θέμα ${first(text)}." }
         val answer = ask("Κάνε μου σύνοψη της τελευταίας συνομιλίας")
         val parts = mind.spoke.size / 4
         assertTrue("$parts", parts in 3..6)
@@ -253,7 +254,7 @@ class MnemosyneTest {
         for (i in 0 until parts) {
             val number = first(read(i))
             val last = 2 * parts + 2 * i
-            assertTrue("It reads the same part as the others, and chooses right after that", "αριθμό $number," in read(last) && "1) - Το θέμα $number.\n2) - Του πρώτου για το $number.\n3) - Του δεύτερου για το $number.\n" in read(last + 1))
+            assertTrue("It reads the same part as the others, and chooses right after that", "αριθμό $number," in read(last) && "Σύνοψη 1: - Το θέμα $number.\nΣύνοψη 2: - Του πρώτου για το $number.\nΣύνοψη 3: - Του δεύτερου για το $number.\n" in read(last + 1))
         }
         assertEquals(answer.text, parts, Regex("\\*\\*\\d+:\\d\\d – \\d+:\\d\\d\\*\\*\n- Του δεύτερου για το \\d+\\.").findAll(answer.text).count())
         assertEquals(listOf(id), answer.from())
@@ -307,7 +308,7 @@ class MnemosyneTest {
         assertEquals("Κάνει 85 ευρώ." to listOf(id), answer.text to answer.from())
 
         // A choice that is none leaves it at its own answer.
-        for (choice in listOf("Καμία.", "7", "")) {
+        for (choice in listOf("Καμία.", "7", "", "Απάντηση 9", "85 ευρώ.", "2 ή 3")) {
             mind.says = { text -> if ("αριθμό της" in text) choice else "85 ευρώ." }
             val own = ask("Πόσο κάνει το ξενοδοχείο;")
             assertEquals("85 ευρώ." to listOf(id), own.text to own.from())
@@ -315,7 +316,7 @@ class MnemosyneTest {
         // One that does not know it is helped by the others, or finds that they do not know it either.
         mind.says = { text -> if ("αριθμό της" in text) "3" else "Δεν το θυμάμαι από τις συνομιλίες μας." }
         assertEquals("Κάνει 85 ευρώ.", ask("Πόσο κάνει το ξενοδοχείο;").text)
-        assertTrue(read(3), "\n1) Δεν το θυμάμαι από τις συνομιλίες μας.\n" in read(3))
+        assertTrue(read(3), "\nΑπάντηση 1: Δεν το θυμάμαι από τις συνομιλίες μας.\n" in read(3))
         mind.says = { text -> if ("αριθμό της" in text) "1" else "Δεν το θυμάμαι από τις συνομιλίες μας." }
         assertEquals("Δεν το θυμάμαι από τις συνομιλίες μας.", ask("Πόσο κάνει το ξενοδοχείο;").text)
     }
