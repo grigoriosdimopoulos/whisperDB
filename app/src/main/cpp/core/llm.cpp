@@ -107,6 +107,7 @@ bool LlmEngine::load(const LlmConfig & config, const std::function<bool(float)> 
     }
     mp.devices = devices;
     mp.n_gpu_layers = config.gpu ? -1 : 0;
+    mp.use_extra_bufts = !config.light;
     mp.progress_callback_user_data = &progress_data;
     mp.progress_callback = [](float value, void * data) {
         auto * d = static_cast<ProgressData *>(data);

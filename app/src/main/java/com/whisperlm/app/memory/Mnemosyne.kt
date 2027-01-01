@@ -14,8 +14,10 @@ import com.whisperlm.app.ml.llm.LlmMessage
 import com.whisperlm.app.ml.llm.LlmState
 import com.whisperlm.app.ml.llm.LlmStats
 import com.whisperlm.app.ml.llm.Mind
-import com.whisperlm.app.ml.models.ModelKind
+import com.whisperlm.app.ml.models.ModelFile
 import com.whisperlm.app.ml.models.ModelStore
+import com.whisperlm.app.ml.models.Recommended
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -45,14 +47,24 @@ data class Thinking(
     /** Which part of a long conversation is being read, and of how many. */
     val part: Int = 1,
     val parts: Int = 1,
+    /** Who is at work when several minds think together, and as which of how many. */
+    val mind: String? = null,
+    val turn: Int = 1,
+    val minds: Int = 1,
+    /** What those before the last one have answered so far. */
+    val drafts: List<Draft> = emptyList(),
 ) {
     enum class Phase { Searching, Waking, Tuning, Reading, Speaking }
+
+    data class Draft(val mind: String, val text: String)
 }
 
 /**
  * Answers questions about the conversations: searches them, gives the best
- * excerpts to the language model and passes on what it says. Lives outside the
- * screens, so an answer continues while the person looks at something else.
+ * excerpts to the language model and passes on what it says. Where several models
+ * think together, each answers for itself, and the one in use has the last word.
+ * Lives outside the screens, so an answer continues while the person looks at
+ * something else.
  */
 @Singleton
 class Mnemosyne @Inject constructor(
@@ -84,11 +96,12 @@ class Mnemosyne @Inject constructor(
     private class About(val dialogueId: Long, val whole: Boolean)
     private val abouts = ConcurrentHashMap<String, About>()
 
-    /** Loads the model and lets it read the fixed part of the prompt while the person is still typing. */
+    /** Loads the model that will speak first and lets it read the fixed part of the prompt while the person is still typing. */
     fun prepare() {
         scope.launch {
-            if (_thinking.value != null || models.active(ModelKind.Chat) == null) return@launch
-            if (llm.wakeUp() && _thinking.value == null) {
+            if (_thinking.value != null) return@launch
+            val first = minds().firstOrNull() ?: return@launch
+            if (llm.wakeUp(who = first.unlessInUse) && _thinking.value == null) {
                 llm.warmUp(listOf(prompt().system))
             }
         }
@@ -142,19 +155,24 @@ class Mnemosyne @Inject constructor(
     }
 
     fun clear() {
-        job?.cancel()
+        val running = job
+        running?.cancel()
         llm.stop()
         _error.value = null
         abouts.clear()
-        scope.launch { chat.clear() }
+        scope.launch {
+            // An answer that is stopped leaves what it has said so far. That is to be forgotten, too.
+            running?.join()
+            chat.clear()
+        }
     }
 
     fun dismissError() {
         _error.value = null
     }
 
-    /** What the reader sees of an answer, and where it comes from. */
-    private class Reply(var text: String = "", var sources: List<Source> = emptyList())
+    /** What the reader sees of an answer, and where it comes from. Until the last one speaks, it is what the one [before] it has answered. */
+    private class Reply(var text: String = "", var sources: List<Source> = emptyList(), var before: Reply? = null)
 
     /** @param about the only conversation the answer may come from */
     private suspend fun answer(question: String, history: List<ChatMessage>, about: Long? = null) {
@@ -168,23 +186,31 @@ class Mnemosyne @Inject constructor(
             }
             recalled.about?.let { abouts[question] = About(it, recalled.wish == Wish.Summary) }
 
-            if (models.active(ModelKind.Chat) == null) {
+            val minds = minds()
+            if (minds.isEmpty()) {
                 quote(recalled)
                 return
             }
-            if (!wakeUp()) return
+            val before = history.takeLast(6)
+            // Small talk and recipes are not worth it that several minds wake up.
+            val together = minds.size > 1 && recalled.wish != Wish.Chat && !recalled.free
+            val others = if (together) consult(minds, question, recall, recalled, before, reply) else emptyList()
+            if (!wakeUp()) {
+                _error.value = (llm.state.value as? LlmState.Failed)?.reason ?: "Το μοντέλο συνομιλίας δεν άνοιξε."
+                return
+            }
 
             // The mind may still be reading its instructions; what was found can be shown already.
             show { it.copy(phase = Thinking.Phase.Reading, fraction = null, sources = recalled.excerpts.map { found -> found.source() }) }
-            val reader = reader(history.takeLast(6))
+            val reader = reader(before)
             when (recalled.wish) {
                 Wish.Chat -> speak(reader.with(reader.prompt.chat(question)), reply)
-                Wish.Summary -> sumUp(question, recall, recalled, reader, reply)
+                Wish.Summary -> sumUp(question, recall, recalled, reader, reply, others)
                 Wish.Overview -> {
-                    val (excerpts, messages) = reader.lay(recalled, reader.chars(SUMMARY_SECONDS, MAX_SUMMARY_TOKENS)) { reader.prompt.overview(question, it) }
+                    val (excerpts, messages) = reader.survey(question, recalled, others.firstOrNull().orEmpty())
                     if (excerpts.isEmpty()) reply.text = "${PromptBuilder.IGNORANCE}." else speak(messages, reply, excerpts)
                 }
-                Wish.Answer -> lookUp(question, recall, recalled, reader, reply)
+                Wish.Answer -> lookUp(question, recall, recalled, reader, reply, others.firstOrNull().orEmpty())
             }
         } catch (e: CancellationException) {
             throw e
@@ -192,15 +218,17 @@ class Mnemosyne @Inject constructor(
             _error.value = e.inWords("Κάτι πήγε στραβά.")
         } finally {
             withContext(NonCancellable) {
-                val text = reply.text.trim()
-                if (text.isNotEmpty()) chat.addAnswer(text, if (PromptBuilder.admitsIgnorance(text)) emptyList() else reply.sources.take(MAX_SOURCES))
+                val last = if (reply.text.isBlank()) reply.before ?: reply else reply
+                val text = last.text.trim()
+                if (text.isNotEmpty()) chat.addAnswer(text, if (PromptBuilder.admitsIgnorance(text)) emptyList() else last.sources.take(MAX_SOURCES))
                 _thinking.value = null
             }
             awake.close()
         }
     }
 
-    private suspend fun wakeUp(): Boolean {
+    /** [who] is to be awake, or the one in use. */
+    private suspend fun wakeUp(who: File? = null): Boolean {
         val watcher = scope.launch {
             llm.state.collect { state ->
                 when (state) {
@@ -210,53 +238,154 @@ class Mnemosyne @Inject constructor(
                 }
             }
         }
-        val ready = try {
-            llm.wakeUp(urgent = true)
+        return try {
+            llm.wakeUp(urgent = true, who = who)
         } finally {
             watcher.cancel()
         }
-        if (!ready) _error.value = (llm.state.value as? LlmState.Failed)?.reason ?: "Το μοντέλο συνομιλίας δεν άνοιξε."
-        return ready
+    }
+
+    /** Nobody needs to name the one in use. */
+    private val ModelFile.unlessInUse: File? get() = file.takeUnless { active }
+
+    /**
+     * The minds that think about the next question: those that think along, and last the one in use. One with which the app
+     * has come to a bad end again and again does not think along any more.
+     */
+    private suspend fun minds(): List<ModelFile> {
+        val all = models.minds()
+        val lost = llm.hopeless()?.let { name -> all.firstOrNull { !it.active && it.name == name } } ?: return all
+        models.thinkAlong(lost.name, false)
+        _error.value = "Όσο σκεφτόταν το «${Recommended.title(lost)}», η εφαρμογή έκλεισε απότομα. Μάλλον δεν του φτάνει η μνήμη του κινητού, γι' αυτό δεν σκέφτεται πια μαζί με τα άλλα."
+        return all - lost
+    }
+
+    /**
+     * What the others answer, each for itself: all that they say of one thing together, and of a long conversation so for every
+     * part of it. Only one of them fits into the memory at a time, so they come one after the other, and last the one in use,
+     * which reads what they have written. Whoever does not wake up is left out.
+     */
+    private suspend fun consult(minds: List<ModelFile>, question: String, recall: Recall, recalled: Recalled, history: List<ChatMessage>, reply: Reply): List<List<String>> {
+        val parts = if (recalled.wish == Wish.Summary) prompt().let { prompt -> spread(recall.parts(recalled.about!!, SHARED_CHARS) { prompt.excerpt(it).length }, SHARED_PARTS) } else emptyList()
+        val said = List(parts.size.coerceAtLeast(1)) { ArrayList<String>() }
+        val drafts = ArrayList<Thinking.Draft>()
+        val absent = ArrayList<String>()
+        minds.forEachIndexed { i, mind ->
+            val name = Recommended.title(mind)
+            show { it.copy(phase = Thinking.Phase.Waking, fraction = null, mind = name, turn = i + 1, minds = minds.size, drafts = drafts.toList(), part = 1, parts = 1) }
+            if (mind.active) return@forEachIndexed
+            if (!wakeUp(mind.file)) {
+                absent += name
+                return@forEachIndexed
+            }
+            val reader = reader(history)
+            val own = Reply()
+            for (n in said.indices) {
+                val (excerpts, messages) = when {
+                    parts.size > 1 -> listOf(parts[n]) to listOf(reader.prompt.system, reader.prompt.part(parts[n], n + 1, parts.size, points(parts.size)))
+                    recalled.wish == Wish.Summary -> reader.lay(recalled, SHARED_CHARS) { reader.prompt.summary(question, it) }
+                    recalled.wish == Wish.Overview -> reader.survey(question, recalled)
+                    else -> reader.search(question, recalled)
+                }
+                if (excerpts.isEmpty()) break
+                show { it.copy(part = n + 1, parts = said.size) }
+                val answer = listen(messages, excerpts, mind.file, if (parts.size > 1) points(parts.size) * POINT_TOKENS else MAX_ANSWER_TOKENS) { now ->
+                    show { it.copy(drafts = drafts + Thinking.Draft(name, now)) }
+                }
+                if (answer == null) {
+                    absent += name
+                    break
+                }
+                if (answer.isEmpty() || PromptBuilder.admitsIgnorance(answer)) continue
+                said[n] += answer
+                own.text = listOf(own.text, if (parts.size > 1) heading(parts[n]) + answer else answer).filter { it.isNotEmpty() }.joinToString("\n\n")
+                own.sources = (if (parts.size > 1) parts.take(1) else excerpts).map { it.source() }
+            }
+            if (own.text.isNotEmpty()) {
+                drafts += Thinking.Draft(name, own.text)
+                reply.before = own
+            }
+        }
+        if (absent.isNotEmpty()) _error.value = "${absent.joinToString(" και ") { "Το «$it»" }} δεν μπόρεσε να απαντήσει σε αυτό το κινητό. Η απάντηση βγήκε χωρίς αυτό."
+        return if (drafts.isEmpty()) emptyList() else said
+    }
+
+    /** Of a very long conversation only some parts can be read in the time that somebody waits, and those come from its whole length. */
+    private fun spread(parts: List<Excerpt>, most: Int): List<Excerpt> = if (parts.size <= most) parts else (0 until most).map { parts[it * (parts.size - 1) / (most - 1)] }
+
+    /** In how many points each of so many parts is told. */
+    private fun points(parts: Int): Int = (MOST_POINTS / parts).coerceIn(2, 5)
+
+    /** Which part of a long conversation the lines below it are about. */
+    private fun heading(part: Excerpt): String = "**${clock(part.startMs)} – ${clock(part.lines.last().endMs)}**\n"
+
+    /** What a mind answers to the one that comes after it. Null when it broke down. */
+    private suspend fun listen(messages: List<LlmMessage>, excerpts: List<Excerpt>, who: File, maxTokens: Int, hear: (String) -> Unit): String? {
+        show { it.copy(phase = Thinking.Phase.Reading, fraction = 0f, sources = excerpts.map { found -> found.source() }) }
+        var said = ""
+        var reason = LlmStats.ERROR
+        try {
+            llm.generate(messages, maxTokens, who = who).collect { event ->
+                when (event) {
+                    is LlmEvent.Reading -> show { it.copy(fraction = event.done.toFloat() / event.total.coerceAtLeast(1)) }
+                    is LlmEvent.Text -> {
+                        said += event.text
+                        if (said.isNotBlank()) {
+                            show { it.copy(phase = Thinking.Phase.Speaking, fraction = null) }
+                            hear(said.trim())
+                        }
+                    }
+                    is LlmEvent.Finished -> reason = event.stats.reason
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        return when (reason) {
+            LlmStats.DONE -> said.trim()
+            LlmStats.LENGTH -> PromptBuilder.withoutHalfALine(said.trim())
+            else -> null
+        }
     }
 
     /**
      * A question about something that was said. When the model finds no answer in what the search brought, it reads what was
      * said last. Only then does it have to say that it does not remember. A recipe is not looked for that long.
      */
-    private suspend fun lookUp(question: String, recall: Recall, recalled: Recalled, reader: Reader, reply: Reply) {
-        val room = reader.chars(READING_SECONDS, MAX_EXCERPT_TOKENS)
+    private suspend fun lookUp(question: String, recall: Recall, recalled: Recalled, reader: Reader, reply: Reply, others: List<String>) {
         // «Πότε είναι το ραντεβού;», «Και πού;»: a small model does not think of what was asked before.
         val asked = listOfNotNull(recalled.after, question).joinToString(" ")
-        val (first, messages) = reader.lay(recalled, room) { reader.prompt.answer(question, it, recalled.after) }
+        val (first, messages) = reader.search(question, recalled, others)
         if (first.isNotEmpty() && speak(messages, reply, first, patient = true) != Said.Nothing) return
         if (recalled.free) {
             speak(reader.prompt.help(asked), reply)
             return
         }
-        val (second, more) = reader.lay(recall.latest(first), room) { reader.prompt.answer(question, it, recalled.after) }
+        val (second, more) = reader.search(question, recall.latest(first), after = recalled.after)
         if (second.isNotEmpty() && speak(more, reply, second, patient = true) != Said.Nothing) return
         speak(reader.prompt.nothing(asked), reply)
     }
 
     /** What one conversation was about. One that is too long to be read at once is told part by part, while it is being read. */
-    private suspend fun sumUp(question: String, recall: Recall, recalled: Recalled, reader: Reader, reply: Reply) {
+    private suspend fun sumUp(question: String, recall: Recall, recalled: Recalled, reader: Reader, reply: Reply, others: List<List<String>>) {
         val prompt = reader.prompt
-        val room = reader.chars(SUMMARY_SECONDS, MAX_SUMMARY_TOKENS)
+        // It reads the same parts as the others have, or it could not tell where they are wrong.
+        val alone = others.isEmpty()
+        val room = if (alone) reader.chars(SUMMARY_SECONDS, MAX_SUMMARY_TOKENS) else SHARED_CHARS
         val parts = recall.parts(recalled.about!!, room) { prompt.excerpt(it).length }
         if (parts.size <= 1) {
-            val (excerpts, messages) = reader.lay(recalled, room) { prompt.summary(question, it) }
+            val (excerpts, messages) = reader.lay(recalled, room) { prompt.summary(question, it, others.firstOrNull().orEmpty()) }
             if (excerpts.isEmpty()) _error.value = "Αυτή η συνομιλία δεν έχει λόγια." else speak(messages, reply, excerpts)
             return
         }
-        // Of a very long one only some parts can be read in the time that somebody waits, and those come from its whole length.
-        val most = (reader.chars(PATIENCE_SECONDS, Float.MAX_VALUE) / prompt.excerpt(parts.first()).length).coerceIn(2, MOST_PARTS)
-        val read = if (parts.size <= most) parts else (0 until most).map { parts[it * (parts.size - 1) / (most - 1)] }
-        val points = (MOST_POINTS / read.size).coerceIn(2, 5)
+        val read = spread(parts, if (alone) (reader.chars(PATIENCE_SECONDS, Float.MAX_VALUE) / prompt.excerpt(parts.first()).length).coerceIn(2, MOST_PARTS) else SHARED_PARTS)
+        val points = points(read.size)
         read.forEachIndexed { i, part ->
             show { it.copy(part = i + 1, parts = read.size) }
-            val title = "**${clock(part.startMs)} – ${clock(part.lines.last().endMs)}**\n"
-            val messages = listOf(prompt.system, prompt.part(part, i + 1, read.size, points))
-            if (speak(messages, reply, listOf(parts.first()), title = title, maxTokens = points * POINT_TOKENS) != Said.Answer) return
+            val messages = listOf(prompt.system, prompt.part(part, i + 1, read.size, points, others.getOrNull(i).orEmpty()))
+            if (speak(messages, reply, listOf(parts.first()), title = heading(part), maxTokens = points * POINT_TOKENS) != Said.Answer) return
         }
     }
 
@@ -266,6 +395,14 @@ class Mnemosyne @Inject constructor(
         fun chars(seconds: Float, mostTokens: Float): Int = ((tokensPerSecond * seconds).coerceIn(MIN_TOKENS, mostTokens) * charsPerToken).toInt()
 
         fun with(question: LlmMessage): List<LlmMessage> = listOf(prompt.system) + history + question
+
+        /** The excerpts for a question about something that was said, and what [others] have answered to it. */
+        suspend fun search(question: String, recalled: Recalled, others: List<String> = emptyList(), after: String? = recalled.after): Pair<List<Excerpt>, List<LlmMessage>> =
+            lay(recalled, chars(READING_SECONDS, MAX_EXCERPT_TOKENS)) { prompt.answer(question, it, after, others) }
+
+        /** The same for a question about several conversations at once. */
+        suspend fun survey(question: String, recalled: Recalled, others: List<String> = emptyList()): Pair<List<Excerpt>, List<LlmMessage>> =
+            lay(recalled, chars(SUMMARY_SECONDS, MAX_SUMMARY_TOKENS)) { prompt.overview(question, it, others) }
 
         /** The excerpts there is room for, and the message that they go into. A text of rare words takes more room than its letters say. */
         suspend fun lay(recalled: Recalled, maxChars: Int, write: (List<Excerpt>) -> LlmMessage): Pair<List<Excerpt>, List<LlmMessage>> {
@@ -363,6 +500,10 @@ class Mnemosyne @Inject constructor(
         const val MIN_TOKENS = 450f
         const val MAX_EXCERPT_TOKENS = 1800f
         const val MAX_SUMMARY_TOKENS = 2600f
+
+        /** Those who think together read the same letters of a conversation at once, somewhat less than [MAX_SUMMARY_TOKENS], and of a very long one so many parts. */
+        const val SHARED_CHARS = 6_000
+        const val SHARED_PARTS = 6
         const val MOST_PARTS = 12
 
         /** About how much a long conversation is told in. */

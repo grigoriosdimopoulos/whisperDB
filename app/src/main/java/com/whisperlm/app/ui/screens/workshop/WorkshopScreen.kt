@@ -102,7 +102,7 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit) {
     val actions = remember(model) {
         WorkshopActions(back, model::cancelImport, model::dismissImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough)
     }
-    WorkshopContent(state, rememberModelActions(model::add, model::activate, model::delete, model::tryOut, model::listenAlong, model::setJudge), actions)
+    WorkshopContent(state, rememberModelActions(model::add, model::activate, model::delete, model::tryOut, model::listenAlong, model::setJudge, model::thinkAlong), actions)
 }
 
 @Composable
@@ -133,7 +133,7 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
 
             Heading(Glyphs.Mind, "Νοῦς", "Το μοντέλο που σκέφτεται και απαντά")
             EngineCard(state)
-            ModelSection(ModelKind.Chat, all, copying, models)
+            ModelSection(ModelKind.Chat, all, copying, models, council = state.settings?.minds.orEmpty())
 
             Heading(Glyphs.Language, "Γλῶσσα", "Σε ποια γλώσσα μιλάτε συνήθως;", Ink.Violet)
             Languages(state.settings?.language ?: "el", actions.setLanguage)

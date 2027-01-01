@@ -67,8 +67,9 @@ class GpuProbeService : Service() {
         answer.putFloat(OUTPUT_SPEED, speed[1])
     }
 
+    /** For the few words that the processor has to say, the model stays in its file: a second copy of a large one might not fit. */
     private fun load(model: String, threads: Int, threadsBatch: Int, gpu: Boolean) =
-        LlamaNative.nativeLoad(model.toByteArray(), 1024, threads, threadsBatch, gpu, ByteArray(0), null) == null
+        LlamaNative.nativeLoad(model.toByteArray(), 1024, threads, threadsBatch, gpu, !gpu, ByteArray(0), null) == null
 
     /** A task with only one right answer, so that rounding differences cannot change it. */
     private fun count(): String {

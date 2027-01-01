@@ -49,12 +49,14 @@ class CrashGuard @Inject constructor(@ApplicationContext private val context: Co
 
     /** What [work] was being done on when the app came to a bad end the last time, if it was. Tells it once. */
     @Synchronized
-    fun diedOf(work: Work): String? {
+    fun diedOf(work: Work): String? = lastDiedOf(work).also { file(work).delete() }
+
+    /** The same for whoever only wants to know: [begin] goes on counting. */
+    @Synchronized
+    fun lastDiedOf(work: Work): String? {
         val note = file(work)
         val subject = runCatching { note.readText().split('\n', limit = 2)[1] }.getOrNull() ?: return null
-        val died = diedSince(note.lastModified())
-        note.delete()
-        return subject.takeIf { died }
+        return subject.takeIf { diedSince(note.lastModified()) }
     }
 
     /**

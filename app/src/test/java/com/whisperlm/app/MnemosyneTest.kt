@@ -25,6 +25,7 @@ import com.whisperlm.app.ml.llm.LlmState
 import com.whisperlm.app.ml.llm.LlmStats
 import com.whisperlm.app.ml.llm.LoadedModel
 import com.whisperlm.app.ml.llm.Mind
+import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import java.io.File
 import java.nio.ByteBuffer
@@ -55,7 +56,8 @@ import org.robolectric.annotation.Config
 class MnemosyneTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val files = AppFiles(context)
-    private val store = ModelStore(context, files, AppSettings(context), EarNotes(context))
+    private val settings = AppSettings(context)
+    private val store = ModelStore(context, files, settings, EarNotes(context))
     private val database = Room.inMemoryDatabaseBuilder(context, MnemeDatabase::class.java).allowMainThreadQueries().build()
     private val dialogues = DialogueRepository(database, files)
     private val chat = ChatRepository(database)
@@ -63,32 +65,55 @@ class MnemosyneTest {
     private val mind = Actor()
     private val mnemosyne = Mnemosyne(scope, dialogues, PeopleRepository(database, files), chat, store, mind, Wakefulness(context))
 
-    /** Says what the test tells it to, in small pieces, and remembers what it was asked. */
+    /** Says what the test tells it to, in small pieces, and remembers what it was asked. It also plays those that think along. */
     private class Actor : Mind {
         val asked = CopyOnWriteArrayList<List<LlmMessage>>()
         var says: (String) -> String = { "" }
 
+        /** What the others say, by the name of their file. One that is not here does not wake up. */
+        var others = mapOf<String, (String) -> String>()
+        var lost: String? = null
+
+        /** Who was woken up, and who has spoken. */
+        val woken = CopyOnWriteArrayList<String>()
+        val spoke = CopyOnWriteArrayList<String>()
+
         override val state = MutableStateFlow<LlmState>(LlmState.Ready(LoadedModel(File("mind.gguf"), "Νους", "", 4096, false, "", 4, null)))
-        override suspend fun wakeUp(urgent: Boolean) = true
+        override suspend fun hopeless() = lost
+        override suspend fun wakeUp(urgent: Boolean, who: File?): Boolean {
+            woken += who?.name ?: "the one in use"
+            return who == null || who.name in others
+        }
         override suspend fun warmUp(messages: List<LlmMessage>) = Unit
         override suspend fun countTokens(text: String) = text.length / 3
         override suspend fun countTokens(messages: List<LlmMessage>) = messages.sumOf { it.content.length / 3 }
         override fun stop() = Unit
-        override fun generate(messages: List<LlmMessage>, maxTokens: Int, temperature: Float) = flow {
+        override fun generate(messages: List<LlmMessage>, maxTokens: Int, temperature: Float, who: File?) = flow {
             asked += messages
+            spoke += who?.name ?: "the one in use"
             emit(LlmEvent.Reading(1, 2))
-            val all = says(messages.last().content)
+            val all = (if (who == null) says else others.getValue(who.name))(messages.last().content)
             val said = all.take(maxTokens * 3)
             for (piece in said.chunked(3)) emit(LlmEvent.Text(piece))
             emit(LlmEvent.Finished(LlmStats(if (said == all) LlmStats.DONE else LlmStats.LENGTH, 0, 0, 0, 1, 1)))
         }
     }
 
-    @Before fun aModelIsThere() = runBlocking {
+    @Before fun aModelIsThere() = runBlocking { bring("mind.gguf") }
+
+    private suspend fun bring(name: String) {
         val file = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN).put("GGUF".toByteArray()).putInt(3).putLong(100).putLong(1)
         file.putLong(20).put("general.architecture".toByteArray()).putInt(8).putLong(6).put("gemma3".toByteArray())
-        store.add(Uri.fromFile(File(context.cacheDir, "mind.gguf").apply { writeBytes(file.array()) }), null) {}
-        Unit
+        store.add(Uri.fromFile(File(context.cacheDir, name).apply { writeBytes(file.array()) }), null) {}
+    }
+
+    /** Two more minds, which think along with «mind.gguf». */
+    private suspend fun company() {
+        bring("first.gguf")
+        bring("second.gguf")
+        store.activate(ModelKind.Chat, "mind.gguf")
+        store.thinkAlong("first.gguf", true)
+        store.thinkAlong("second.gguf", true)
     }
 
     @After fun stop() {
@@ -179,5 +204,99 @@ class MnemosyneTest {
         ask("Και πού;")
         assertTrue(read(0), "Πριν ρώτησα: «Πόσο κάνει το ξενοδοχείο;»\nΕρώτηση: Και πού;\n" in read(0) && "Μέτσοβο" in read(0) && "85 ευρώ" in read(0))
         assertFalse("τακάκια" in read(0))
+    }
+
+    @Test fun severalAnswerForThemselvesAndTheOneInUseHasTheLastWord() = runBlocking {
+        company()
+        val id = talk("Ταξίδι", 0, listOf("Το ξενοδοχείο κάνει ογδόντα πέντε ευρώ.", "Είναι στο Μέτσοβο."))
+        mind.others = mapOf("first.gguf" to { _ -> "Κάνει 58 ευρώ." }, "second.gguf" to { _ -> "Κάνει 85 ευρώ." })
+        mind.says = { "Κάνει 85 ευρώ, στο Μέτσοβο." }
+        val shown = CopyOnWriteArrayList<List<String>>()
+        val watcher = scope.launch { mnemosyne.thinking.collect { now -> now?.let { shown += listOf(it.mind.orEmpty(), "${it.turn}/${it.minds}", it.drafts.joinToString { d -> "${d.mind}: ${d.text}" }, it.text) } } }
+        for (question in listOf("Πόσο κάνει το ξενοδοχείο;", "Κάνε μου σύνοψη της τελευταίας συνομιλίας", "Τι είπαμε σήμερα;")) {
+            mind.spoke.clear()
+            val answer = ask(question)
+            assertEquals("Κάνει 85 ευρώ, στο Μέτσοβο." to listOf(id), answer.text to answer.from())
+            assertEquals(listOf("first.gguf", "second.gguf", "the one in use"), mind.spoke)
+            for (i in 0..2) assertTrue("all read what was said", "Μέτσοβο" in read(i) && question in read(i))
+            assertTrue("none of them knows what the other says", "58 ευρώ" !in read(0) + read(1) && "Άλλοι" !in read(0) + read(1))
+            assertTrue(read(2), "Άλλοι που διάβασαν τα ίδια απάντησαν, ίσως με λάθη:\n1) Κάνει 58 ευρώ.\n2) Κάνει 85 ευρώ.\n" in read(2))
+        }
+        assertEquals("the same ones are awake in the same order", listOf("first.gguf", "second.gguf", "the one in use"), mind.woken.take(3))
+        // While they think, one sees who it is, and what each of them has said.
+        assertTrue("$shown", shown.any { it[0] == "second" && it[1] == "2/3" && it[2].startsWith("first: Κάνει 58 ευρώ.") })
+        assertTrue("$shown", shown.any { it[0] == "mind" && it[1] == "3/3" && it[2] == "first: Κάνει 58 ευρώ., second: Κάνει 85 ευρώ." })
+        assertTrue("nobody takes the word of one of them for the answer", shown.none { "58" in it[3] })
+        watcher.cancel()
+
+        // Nobody has to wait for three of them because of a greeting or a recipe.
+        for (question in listOf("Γεια σου!", "Πώς φτιάχνω μακαρόνια;")) {
+            mind.spoke.clear()
+            ask(question)
+            assertEquals(question, listOf("the one in use"), mind.spoke.distinct())
+        }
+    }
+
+    @Test fun aLongConversationIsReadPartByPartByAllOfThem() = runBlocking {
+        company()
+        val id = talk("Συνέλευση", 0, List(300) { "Αυτό είναι το θέμα με αριθμό $it, και το συζητάμε πολλή ώρα για να βγει μια απόφαση." })
+        val first = { text: String -> Regex("αριθμό (\\d+)").find(text)!!.groupValues[1] }
+        mind.others = mapOf("first.gguf" to { text -> "- Του πρώτου για το ${first(text)}." }, "second.gguf" to { text -> "- Του δεύτερου για το ${first(text)}." })
+        mind.says = { "- Το θέμα ${first(it)}." }
+        val answer = ask("Κάνε μου σύνοψη της τελευταίας συνομιλίας")
+        val parts = mind.spoke.size / 3
+        assertTrue("$parts", parts in 3..6)
+        assertEquals(List(parts) { "first.gguf" } + List(parts) { "second.gguf" } + List(parts) { "the one in use" }, mind.spoke)
+        for (i in 0 until parts) {
+            val number = first(read(i))
+            assertTrue(read(2 * parts + i), "1) - Του πρώτου για το $number.\n2) - Του δεύτερου για το $number.\n" in read(2 * parts + i) && "αριθμό $number," in read(2 * parts + i))
+        }
+        assertEquals(answer.text, parts, Regex("\\*\\*\\d+:\\d\\d – \\d+:\\d\\d\\*\\*\n- Το θέμα \\d+\\.").findAll(answer.text).count())
+        assertEquals(listOf(id), answer.from())
+
+        // Whoever has had enough keeps what was there.
+        mind.says = { "" }
+        assertTrue(ask("Κάνε μου σύνοψη της τελευταίας συνομιλίας").text.startsWith("**0:00 – "))
+    }
+
+    @Test fun whoeverDoesNotWakeUpOrKnowsNothingIsLeftOut() = runBlocking {
+        company()
+        talk("Ταξίδι", 0, listOf("Το ξενοδοχείο κάνει ογδόντα πέντε ευρώ."))
+        mind.others = mapOf("second.gguf" to { _ -> "Δεν το θυμάμαι από τις συνομιλίες μας." })
+        mind.says = { "Κάνει 85 ευρώ." }
+        mnemosyne.ask("Πόσο κάνει το ξενοδοχείο;")
+        withTimeout(20_000) { mnemosyne.thinking.first { it == null } }
+        assertEquals("Κάνει 85 ευρώ.", chat.messages.first().last().text)
+        assertEquals("Το «first» δεν μπόρεσε να απαντήσει σε αυτό το κινητό. Η απάντηση βγήκε χωρίς αυτό.", mnemosyne.error.value)
+        assertTrue("nothing to compare with", "ίσως με λάθη" !in read(1))
+
+        // One that has brought the app down again and again is not asked any more, and the reader is told.
+        mind.lost = "first.gguf"
+        mind.woken.clear()
+        mnemosyne.ask("Πόσο κάνει το ξενοδοχείο;")
+        withTimeout(20_000) { mnemosyne.thinking.first { it == null } }
+        assertEquals(listOf("second.gguf", "the one in use"), mind.woken)
+        assertTrue(mnemosyne.error.value.orEmpty(), "δεν σκέφτεται πια μαζί" in mnemosyne.error.value.orEmpty())
+        assertEquals(setOf("second.gguf"), settings.current().minds)
+    }
+
+    @Test fun theSameOnesGoOnThinkingTogetherWhenAnotherComesIntoUse() = runBlocking {
+        company()
+        assertEquals(listOf("first.gguf", "second.gguf", "mind.gguf"), store.minds().map { it.name })
+        store.activate(ModelKind.Chat, "first.gguf")
+        assertEquals(listOf("mind.gguf", "second.gguf", "first.gguf"), store.minds().map { it.name })
+        // A model that is deleted is not missed by anybody, also when it was the one in use.
+        store.delete(store.minds().last())
+        assertTrue("first.gguf" !in settings.current().minds)
+        assertEquals(setOf("mind.gguf", "second.gguf"), store.minds().map { it.name }.toSet())
+    }
+
+    @Test fun whatTheOthersHaveSaidIsKeptWhenTheLastOneHasNothingToSay() = runBlocking {
+        company()
+        val id = talk("Ταξίδι", 0, listOf("Το ξενοδοχείο κάνει ογδόντα πέντε ευρώ."))
+        mind.others = mapOf("first.gguf" to { _ -> "Κάνει 58 ευρώ." }, "second.gguf" to { _ -> "Κάνει 85 ευρώ." })
+        mind.says = { "" }
+        val answer = ask("Κάνε μου σύνοψη της τελευταίας συνομιλίας")
+        assertEquals("Κάνει 85 ευρώ." to listOf(id), answer.text to answer.from())
     }
 }

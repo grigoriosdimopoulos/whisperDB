@@ -45,14 +45,18 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
     /** The lines as the model reads them. The same ones are measured again and again, until it is clear how many fit. */
     private val written = ConcurrentHashMap<String, String>()
 
-    /** A question about something that was said, or one that goes on from the one [before] it. The [excerpts] are already cut down to what fits. */
-    fun answer(question: String, excerpts: List<Excerpt>, before: String? = null) = user {
+    /**
+     * A question about something that was said, or one that goes on from the one [before] it. The [excerpts] are already cut
+     * down to what fits. The [others] are what other minds have answered to it.
+     */
+    fun answer(question: String, excerpts: List<Excerpt>, before: String? = null, others: List<String> = emptyList()) = user {
         append("Αποσπάσματα από τις συνομιλίες:\n\n")
         excerpts.forEach { append(excerpt(it)).append('\n') }
         // «Ποιος θα οδηγάει; Και πότε φεύγουμε;»: with both in one line, a small model often answered only the first.
         if (before != null) append("Πριν ρώτησα: «").append(before.trim()).append("»\n")
         append("Ερώτηση: ").append(question.trim())
-        append("\nΑπάντησε μόνο από τα αποσπάσματα, κατευθείαν, με μία έως τρεις προτάσεις.")
+        append('\n').append(said(others, "λένε τα αποσπάσματα"))
+        append("Απάντησε μόνο από τα αποσπάσματα, κατευθείαν, με μία έως τρεις προτάσεις.")
         // «Ποιος δεν θα πιει;» was answered with what somebody had said: «Εγώ δεν θα πιω».
         if (Phonetics.words(question).any { Phonetics.plain(it) in WHO }) {
             append(" Όταν κάποιος λέει «εγώ», γράψε πώς τον λένε")
@@ -63,24 +67,36 @@ class PromptBuilder(private val userName: String?, private val today: LocalDate 
     }
 
     /** A question about several conversations at once: a day, a person, or everything that was said lately. */
-    fun overview(question: String, excerpts: List<Excerpt>) = user {
+    fun overview(question: String, excerpts: List<Excerpt>, others: List<String> = emptyList()) = user {
         append("Συνομιλίες, από την πιο παλιά ως την πιο πρόσφατη:\n\n")
         excerpts.forEach { append(excerpt(it)).append('\n') }
         append("Ερώτηση: ").append(question.trim())
-        append("\nΑπάντησε με δικά σου λόγια, χωρίς να αντιγράφεις τους διαλόγους. Για κάθε συνομιλία γράψε μία γραμμή που αρχίζει με «- » και λέει σε μία ή δύο προτάσεις τι συζητήθηκε και τι αποφασίστηκε.")
+        append('\n').append(said(others, "λένε οι συνομιλίες"))
+        append("Απάντησε με δικά σου λόγια, χωρίς να αντιγράφεις τους διαλόγους. Για κάθε συνομιλία γράψε μία γραμμή που αρχίζει με «- » και λέει σε μία ή δύο προτάσεις τι συζητήθηκε και τι αποφασίστηκε.")
     }
 
     /** What a conversation was about that is short enough to be read, or passages from its whole length. */
-    fun summary(question: String, excerpts: List<Excerpt>) = user {
+    fun summary(question: String, excerpts: List<Excerpt>, others: List<String> = emptyList()) = user {
         append(if (excerpts.size > 1) "Αποσπάσματα από μια συνομιλία, με τη σειρά:\n\n" else "Μια συνομιλία:\n\n")
         excerpts.forEach { append(excerpt(it)).append('\n') }
-        append(question.trim()).append('\n').append(HOW_TO_SUM_UP)
+        append(question.trim()).append('\n').append(said(others, "λέει η συνομιλία")).append(HOW_TO_SUM_UP)
+    }
+
+    /** What the [others] have answered, for the one that has the last word. It is to keep only what the [source] says, too. */
+    private fun said(others: List<String>, source: String): String = if (others.isEmpty()) "" else buildString {
+        append(if (others.size == 1) "Κάποιος που διάβασε τα ίδια απάντησε, ίσως με λάθη:\n" else "Άλλοι που διάβασαν τα ίδια απάντησαν, ίσως με λάθη:\n")
+        others.forEachIndexed { i, text ->
+            if (others.size > 1) append(i + 1).append(") ")
+            append(text.trim()).append('\n')
+        }
+        append("Κράτα από αυτά μόνο όσα ").append(source).append(", διόρθωσε τα λάθη, συμπλήρωσε ό,τι λείπει, και μη γράψεις ότι απάντησε και κάποιος άλλος.\n")
     }
 
     /** One [part] of a conversation that is too long to be read at once, in so many [points]. */
-    fun part(part: Excerpt, number: Int, of: Int, points: Int) = user {
+    fun part(part: Excerpt, number: Int, of: Int, points: Int, others: List<String> = emptyList()) = user {
         append("Το μέρος ").append(number).append(" από τα ").append(of).append(" μιας μεγάλης συνομιλίας:\n\n").append(excerpt(part))
-        append("\nΓράψε τα πιο σημαντικά από αυτό το μέρος, το πολύ ").append(NUMBERS[points] ?: points.toString())
+        append('\n').append(said(others, "λέει αυτό το μέρος"))
+        append("Γράψε τα πιο σημαντικά από αυτό το μέρος, το πολύ ").append(NUMBERS[points] ?: points.toString())
         append(" σύντομες γραμμές που αρχίζουν με «- »: τι συζητήθηκε, τι αποφασίστηκε, τι πρέπει να γίνει, και τα ποσά, τις ώρες και τις ημερομηνίες που ειπώθηκαν.")
         append(WHO_DOES_WHAT)
     }

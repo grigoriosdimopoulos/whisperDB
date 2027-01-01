@@ -415,7 +415,13 @@ private fun ThinkingCard(thinking: Thinking) {
     }
     val seconds = ((now - thinking.startedAt) / 1000).coerceAtLeast(0)
     Glass(Modifier.fillMaxWidth(), shape = RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp), accent = Ink.Gold) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp).animateContentSize(spring(0.9f, 500f)), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            thinking.mind?.let { name ->
+                Text(
+                    if (thinking.turn < thinking.minds) "Νους ${thinking.turn} από τους ${thinking.minds} · $name" else "Τον τελευταίο λόγο έχει το $name",
+                    style = MaterialTheme.typography.labelMedium, color = Ink.PaleGold,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ThinkingNet(Modifier.size(66.dp, 38.dp), hurry = 1.3f)
                 Spacer(Modifier.width(14.dp))
@@ -458,6 +464,13 @@ private fun ThinkingCard(thinking: Thinking) {
                 Text("$seconds″", Modifier.semantics { contentDescription = "$seconds δευτερόλεπτα" }, style = MaterialTheme.typography.labelMedium, color = Ink.Faint)
             }
             AxonProgress(thinking.fraction, thickness = 4.dp)
+            // What the others have said, until the one that has the last word begins to speak.
+            for (draft in thinking.drafts) {
+                Column(Modifier.padding(top = 2.dp)) {
+                    Text("${draft.mind}:", style = MaterialTheme.typography.labelSmall, color = Ink.Faint)
+                    Text(draft.text, style = MaterialTheme.typography.bodySmall, color = Ink.Soft, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     }
 }
@@ -526,6 +539,7 @@ private fun MindSheet(state: OracleState, onDismiss: () -> Unit, openWorkshop: (
             Fact("Τύπος", model.description)
             Fact("Τρέχει σε", if (model.onGpu) "Κάρτα γραφικών (${model.device})" else "Επεξεργαστή, ${Format.count(model.threads, "πυρήνας", "πυρήνες")}")
             Fact("Μνήμη συζήτησης", "${Format.number(model.contextSize.toLong())} σύμβολα")
+            if (model.light) Fact("Μνήμη κινητού", "Είναι μεγάλο για αυτό το κινητό. Διαβάζεται μέσα από το αρχείο του, και αργεί περισσότερο.")
             model.tuning?.let {
                 Fact("Ταχύτητα ανάγνωσης", speed(if (model.onGpu) it.gpuPromptSpeed else it.promptSpeed))
                 Fact("Ταχύτητα γραφής", speed(if (model.onGpu) it.gpuOutputSpeed else it.outputSpeed))

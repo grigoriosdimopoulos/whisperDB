@@ -87,6 +87,16 @@ class ModelStore @Inject constructor(
 
     suspend fun active(kind: ModelKind): File? = models.first().firstOrNull { it.kind == kind && it.active }?.file
 
+    /** The minds that think about a question together: first the ones that think along, and last the one in use. Empty when none is. */
+    suspend fun minds(): List<ModelFile> {
+        val chosen = settings.current()
+        val all = models.first().filter { it.kind == ModelKind.Chat }
+        val last = all.firstOrNull { it.active } ?: return emptyList()
+        return all.filter { !it.active && it.name in chosen.minds }.take(MOST_MINDS - 1) + last
+    }
+
+    suspend fun thinkAlong(name: String, thinks: Boolean) = settings.setMind(name, thinks)
+
     /**
      * Copies a chosen file into the app and makes it the active model of its kind. One that was damaged on its way to
      * the phone takes the pieces that are wrong from an older copy, where they are right there. What is still wrong
@@ -227,9 +237,15 @@ class ModelStore @Inject constructor(
         }
         revision.value++
         // What this phone measured was measured of this file: one that comes later under its name may be another.
-        if (model.kind == ModelKind.Chat) settings.setTuning(model.name, null) else notes.forget(model.name)
-        // Nor has anybody asked that one to listen along.
+        if (model.kind == ModelKind.Chat) {
+            settings.setTuning(model.name, null)
+            settings.setSpares(model.name, false)
+        } else {
+            notes.forget(model.name)
+        }
+        // Nor has anybody asked that one to listen or to think along.
         if (model.kind == ModelKind.Speech && model.name in now.council) settings.setCouncil(model.name, false)
+        if (model.kind == ModelKind.Chat) settings.setMind(model.name, false)
     }
 
     /** Leftovers of a copy that was interrupted. */
@@ -259,6 +275,9 @@ class ModelStore @Inject constructor(
 
     companion object {
         private const val PART = ".part"
+
+        /** Each of them takes its time, one after the other. */
+        const val MOST_MINDS = 3
         private const val GGUF = ".gguf"
         private const val HEAD = 8192
         private const val COHERE = "cohere_v2"

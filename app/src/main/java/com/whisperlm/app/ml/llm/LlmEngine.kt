@@ -1,5 +1,7 @@
 package com.whisperlm.app.ml.llm
 
+import android.app.ActivityManager
+import android.content.Context
 import android.os.SystemClock
 import com.whisperlm.app.core.Complaint
 import com.whisperlm.app.core.CrashGuard
@@ -13,6 +15,7 @@ import com.whisperlm.app.ml.joined
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.processing.KeepAlive
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -59,6 +62,8 @@ data class LoadedModel(
     val tuning: Tuning?,
     /** Into how many pieces a Greek letter falls apart. A model that learned Greek needs about half a piece. */
     val piecesPerGreekLetter: Float = 0.5f,
+    /** It is used where it lies in its file, because it is large for this phone. */
+    val light: Boolean = false,
 ) {
     /** Without Greek words in its vocabulary a model reads and writes them letter by letter: slowly, and mostly wrong. */
     val knowsGreek: Boolean get() = piecesPerGreekLetter < 0.8f
@@ -103,10 +108,12 @@ data class LlmStats(
 /**
  * The chat model. Everything that touches it runs on one thread of its own and
  * takes turns: loading, measuring, answering, unloading. Nothing can pull the
- * model away while it is speaking.
+ * model away while it is speaking. Where several think together, each comes in the
+ * place of the one before it.
  */
 @Singleton
 class LlmEngine @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val runtime: NativeRuntime,
     private val store: ModelStore,
     private val files: AppFiles,
@@ -147,14 +154,41 @@ class LlmEngine @Inject constructor(
     /** The beginning of every conversation, to be read again when a measurement has wiped it out. */
     @Volatile private var beginning: List<LlmMessage>? = null
 
+    /** Whether [lookBack] has been done, and what it found. */
+    private var lookedBack = false
+    private var hopeless: String? = null
+
     /**
-     * Loads the active model if it is not in memory already. With [urgent], somebody is
+     * Once after every start: with which model did the app come to a bad end the last time? That one is used in the way
+     * that needs less memory from now on. If it was already, nothing is left to try.
+     */
+    private suspend fun lookBack() {
+        if (lookedBack) return
+        lookedBack = true
+        val name = guard.lastDiedOf(CrashGuard.Work.Waking) ?: return
+        if (settings.spares(name)) {
+            hopeless = name
+        } else {
+            settings.setSpares(name, true)
+            // It is not as fast in that way.
+            settings.setTuning(name, null)
+        }
+    }
+
+    override suspend fun hopeless(): String? = withContext(dispatcher) {
+        // Whoever asks for an answer is not to wait here for the end of a measurement: by then this has been done.
+        if (!lookedBack) turn.withLock { lookBack() }
+        hopeless
+    }
+
+    /**
+     * Loads the model if it is not in memory already. With [urgent], somebody is
      * waiting for an answer: then nothing is measured, and a running test is broken off.
      */
-    override suspend fun wakeUp(urgent: Boolean): Boolean = withContext(dispatcher) {
+    override suspend fun wakeUp(urgent: Boolean, who: File?): Boolean = withContext(dispatcher) {
         visitors.incrementAndGet()
         if (urgent) breakOffTest()
-        turn.withLock { ensureLoaded(measure = !urgent, asked = urgent) }.also { if (it && !urgent) measureWhenQuiet() }
+        turn.withLock { ensureLoaded(measure = !urgent, asked = urgent, who = who) }.also { if (it && !urgent) measureWhenQuiet() }
     }
 
     /** Gives the memory back, after an answer that is being made. */
@@ -174,13 +208,13 @@ class LlmEngine @Inject constructor(
         }
     }
 
-    /** Finds out, in a process of its own, whether the graphics processor is right and faster. */
+    /** Finds out, in a process of its own, whether the graphics processor is right and faster with this model. */
     @Synchronized
-    fun testGpu() {
+    fun testGpu(who: File? = null) {
         if (gpuTest?.isActive == true) return
         gpuTest = scope.launch {
             turn.withLock {
-                if (settings.current().gpu == GpuMode.Never || !ensureLoaded(measure = true)) return@launch
+                if (settings.current().gpu == GpuMode.Never || !ensureLoaded(measure = true, who = who)) return@launch
                 val file = loaded!!.file
                 val before = (loaded!!.tuning ?: return@launch).copy(gpu = Tuning.GpuResult.Untested)
                 // One model in the memory is enough.
@@ -200,7 +234,7 @@ class LlmEngine @Inject constructor(
                 } finally {
                     _testingGpu.value = false
                 }
-                if (ensureLoaded(measure = false)) readBeginning()
+                if (ensureLoaded(measure = false, who = file)) readBeginning()
             }
         }
     }
@@ -210,9 +244,12 @@ class LlmEngine @Inject constructor(
         quiet?.cancel()
         quiet = scope.launch {
             delay(QUIET_MS)
-            if (keepAlive.busy.value || _answering.value || loaded == null) return@launch
-            if (loaded?.tuning == null) turn.withLock { if (ensureLoaded(measure = true)) readBeginning() }
-            if (loaded?.tuning?.gpu == Tuning.GpuResult.Untested && settings.current().gpu == GpuMode.Auto) testGpu()
+            val file = loaded?.file
+            if (keepAlive.busy.value || _answering.value || file == null) return@launch
+            if (loaded?.tuning == null) turn.withLock { if (loaded?.file == file && ensureLoaded(measure = true, who = file)) readBeginning() }
+            val now = loaded?.takeIf { it.file == file } ?: return@launch
+            // What does not fit into the memory of the phone does not fit into that of its graphics processor either: it is the same.
+            if (now.tuning?.gpu == Tuning.GpuResult.Untested && !now.light && settings.current().gpu == GpuMode.Auto) testGpu(file)
         }
     }
 
@@ -278,7 +315,7 @@ class LlmEngine @Inject constructor(
         }
     }
 
-    override fun generate(messages: List<LlmMessage>, maxTokens: Int, temperature: Float): Flow<LlmEvent> = callbackFlow {
+    override fun generate(messages: List<LlmMessage>, maxTokens: Int, temperature: Float, who: File?): Flow<LlmEvent> = callbackFlow {
         // A flag of its own for every answer: stopping one must not touch the next.
         val stopped = AtomicBoolean()
         currentStop = stopped
@@ -288,7 +325,7 @@ class LlmEngine @Inject constructor(
             turn.withLock {
                 _answering.value = true
                 try {
-                    answer(messages, maxTokens, temperature, stopped)
+                    answer(messages, maxTokens, temperature, who, stopped)
                     close()
                 } catch (e: CancellationException) {
                     throw e
@@ -308,8 +345,8 @@ class LlmEngine @Inject constructor(
         }
     }.buffer(Channel.UNLIMITED)
 
-    private suspend fun ProducerScope<LlmEvent>.answer(messages: List<LlmMessage>, maxTokens: Int, temperature: Float, stopped: AtomicBoolean) {
-        if (!ensureLoaded(measure = false)) {
+    private suspend fun ProducerScope<LlmEvent>.answer(messages: List<LlmMessage>, maxTokens: Int, temperature: Float, who: File?, stopped: AtomicBoolean) {
+        if (!ensureLoaded(measure = false, who = who)) {
             throw Complaint((_state.value as? LlmState.Failed)?.reason ?: "Δεν υπάρχει μοντέλο συνομιλίας.")
         }
         val thinking = ThinkFilter()
@@ -338,9 +375,12 @@ class LlmEngine @Inject constructor(
         )
     }
 
-    /** [asked]: somebody wants it now. Otherwise a model that has brought the app down again and again is left alone. */
-    private suspend fun ensureLoaded(measure: Boolean, asked: Boolean = true): Boolean {
-        val file = store.active(ModelKind.Chat)
+    /**
+     * [who] is to be in the memory now, or the one in use. [asked]: somebody wants it now. Otherwise a model that has brought
+     * the app down again and again is left alone.
+     */
+    private suspend fun ensureLoaded(measure: Boolean, asked: Boolean = true, who: File? = null): Boolean {
+        val file = who ?: store.active(ModelKind.Chat)
         if (file == null) {
             unload()
             _state.value = LlmState.Missing
@@ -352,6 +392,7 @@ class LlmEngine @Inject constructor(
                 _state.value = LlmState.Failed("Ο επεξεργαστής αυτής της συσκευής δεν υποστηρίζεται.")
                 return false
             }
+            lookBack()
             if (guard.begin(CrashGuard.Work.Waking, file.name) >= CrashGuard.ENOUGH && !asked) {
                 _state.value = LlmState.Failed("Αυτός ο νους έκλεισε απότομα την εφαρμογή δύο φορές. Διάλεξε ένα μικρότερο μοντέλο στο Ἐργαστήριον, ή ρώτα κάτι για να ξαναδοκιμάσω.")
                 return false
@@ -384,11 +425,13 @@ class LlmEngine @Inject constructor(
 
     private suspend fun load(file: File, tuning: Tuning?, gpu: Boolean): Boolean {
         _state.value = LlmState.Waking(0f)
+        val memory = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem
+        val light = !gpu && light(file.length(), memory, settings.spares(file.name))
         if (gpu) settings.setGpuInUse(file.name)
         // Without room for the word list it still answers, only with a made-up word now and then.
         val words = runCatching { files.lexicon() }.getOrDefault(emptyList())
         val error = LlamaNative.nativeLoad(
-            file.path.toByteArray(), CONTEXT_SIZE, tuning?.threads ?: 0, tuning?.threadsBatch ?: 0, gpu, words.joined(),
+            file.path.toByteArray(), CONTEXT_SIZE, tuning?.threads ?: 0, tuning?.threadsBatch ?: 0, gpu, light, words.joined(),
             object : LlamaNative.LoadListener {
                 override fun onProgress(fraction: Float): Boolean {
                     _state.value = LlmState.Waking(fraction)
@@ -414,6 +457,7 @@ class LlmEngine @Inject constructor(
             threads = numbers[4].toInt(),
             tuning = tuning,
             piecesPerGreekLetter = LlamaNative.nativeCountTokens(GREEK.toByteArray()) / GREEK.count(Char::isLetter).toFloat(),
+            light = light,
         )
         return true
     }
@@ -475,11 +519,19 @@ class LlmEngine @Inject constructor(
     private fun List<LlmMessage>.roles() = Array(size) { this[it].role.toByteArray() }
     private fun List<LlmMessage>.contents() = Array(size) { this[it].content.toByteArray() }
 
-    private companion object {
-        const val CONTEXT_SIZE = 4096
-        const val PATIENCE_MS = 12_000L
-        const val QUIET_MS = 5_000L
+    internal companion object {
+        private const val CONTEXT_SIZE = 4096
+        private const val PATIENCE_MS = 12_000L
+        private const val QUIET_MS = 5_000L
+
         /** Everyday words, to see how well a model knows them. */
-        const val GREEK = "Η μνήμη κρατά όσα είπαμε χθες το βράδυ, και αύριο θα τα θυμηθούμε μαζί με τους φίλους μας."
+        private const val GREEK = "Η μνήμη κρατά όσα είπαμε χθες το βράδυ, και αύριο θα τα θυμηθούμε μαζί με τους φίλους μας."
+
+        /**
+         * Whether a model of so many [bytes] is used where it lies in its file, instead of from a copy that is laid out for this
+         * processor. It reads more slowly that way, but a phone with so much [memory] can take the room back when it needs it, and
+         * does not have to end the app. [tooMuch]: that has happened with this model. A small one was not to blame for it.
+         */
+        fun light(bytes: Long, memory: Long, tooMuch: Boolean): Boolean = bytes > memory / 2 || tooMuch && bytes > memory / 4
     }
 }

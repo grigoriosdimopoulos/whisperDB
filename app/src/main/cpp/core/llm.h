@@ -29,6 +29,7 @@ struct LlmConfig {
     int  threads = 0;        // while writing the answer; 0 = choose
     int  threads_batch = 0;  // while reading the prompt; 0 = choose
     bool gpu = false;
+    bool light = false;      // use the weights where they lie in the file: slower, but the phone can take their memory back
     std::vector<std::string> lexicon_paths;  // the words that exist; without them it writes what it likes
 };
 

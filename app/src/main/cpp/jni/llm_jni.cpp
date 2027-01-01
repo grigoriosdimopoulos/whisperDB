@@ -66,7 +66,7 @@ Java_com_whisperlm_app_ml_NativeRuntime_nativeCpuCores(JNIEnv * env, jclass) {
 // Returns null on success, otherwise an error code as text.
 JNIEXPORT jbyteArray JNICALL
 Java_com_whisperlm_app_ml_llm_LlamaNative_nativeLoad(JNIEnv * env, jclass, jbyteArray path, jint n_ctx, jint threads,
-                                                      jint threads_batch, jboolean gpu, jbyteArray lexicon,
+                                                      jint threads_batch, jboolean gpu, jboolean light, jbyteArray lexicon,
                                                       jobject listener) {
     LlmConfig config;
     config.model_path = to_string(env, path);
@@ -74,6 +74,7 @@ Java_com_whisperlm_app_ml_llm_LlamaNative_nativeLoad(JNIEnv * env, jclass, jbyte
     config.threads = threads;
     config.threads_batch = threads_batch;
     config.gpu = gpu;
+    config.light = light;
     config.lexicon_paths = to_list(to_string(env, lexicon));
 
     jmethodID on_progress = nullptr;

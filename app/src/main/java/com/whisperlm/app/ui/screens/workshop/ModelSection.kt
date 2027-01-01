@@ -88,20 +88,22 @@ class ModelActions(
     /** Lets a hearing model listen along with the one in use, or not any more, and gives the brain a say in it. */
     val listenAlong: ((ModelFile, Boolean) -> Unit)? = null,
     val judge: ((Boolean) -> Unit)? = null,
+    /** Lets a chat model think about a question along with the one in use, or not any more. */
+    val thinkAlong: ((ModelFile, Boolean) -> Unit)? = null,
 )
 
 /** The file picker and the way to the browser, for every place where models are chosen. */
 @Composable
 fun rememberModelActions(
     add: (List<Uri>) -> Unit, activate: (ModelFile) -> Unit, delete: (ModelFile) -> Unit, tryOut: ((ModelFile) -> Unit)? = null,
-    listenAlong: ((ModelFile, Boolean) -> Unit)? = null, judge: ((Boolean) -> Unit)? = null,
+    listenAlong: ((ModelFile, Boolean) -> Unit)? = null, judge: ((Boolean) -> Unit)? = null, thinkAlong: ((ModelFile, Boolean) -> Unit)? = null,
 ): ModelActions {
     val context = LocalContext.current
     val messages = LocalMessages.current
     val files = rememberLauncherForActivityResult(remember { PickFromDownloads() }) { if (it.isNotEmpty()) add(it) }
     return remember(context, messages) {
         // Model files have no type of their own that every phone knows.
-        ModelActions({ files.launch(arrayOf("*/*")) }, { openInBrowser(context, it, messages) }, activate, delete, tryOut, listenAlong, judge)
+        ModelActions({ files.launch(arrayOf("*/*")) }, { openInBrowser(context, it, messages) }, activate, delete, tryOut, listenAlong, judge, thinkAlong)
     }
 }
 
@@ -132,7 +134,7 @@ private fun openInBrowser(context: Context, model: Recommended, messages: Messag
  * @param occupied something else keeps the phone so busy that a trial has to wait
  * @param foreign the language that is spoken here is one that only Whisper knows: Whisper is offered first,
  *   and nothing is said about mistakes, which were counted in Greek
- * @param council the files of the hearing models that listen along with the one in use, and [judges] whether the brain has a say
+ * @param council the files of the models that listen or think along with the one in use, and for hearing [judges] whether the brain has a say
  */
 @Composable
 fun ModelSection(
@@ -174,6 +176,14 @@ fun ModelSection(
                         val joined = model.name in council
                         val join = actions.listenAlong?.takeIf { !model.active && own.any { it.active } }
                         Experience(model, notes[model.name] ?: EarNote(), trying, tryOut?.let { { it(model) } }, waits, color, joined, join?.let { { it(model, !joined) } })
+                    } else if (!model.active && own.any { it.active }) {
+                        actions.thinkAlong?.let { join ->
+                            val joined = model.name in council
+                            val full = own.count { !it.active && it.name in council } >= ModelStore.MOST_MINDS - 1
+                            Joining(if (joined) "Σκέφτεται μαζί" else "Να σκέφτεται μαζί", joined, color, Modifier.padding(top = 6.dp, bottom = 4.dp)) {
+                                if (!joined && full) messages.show("Μαζί σκέφτονται το πολύ τρεις. Βγάλε πρώτα έναν από τους άλλους.", Glyphs.Mind) else join(model, !joined)
+                            }
+                        }
                     }
                 }
             }
@@ -185,6 +195,13 @@ fun ModelSection(
                 )
             }
             if (kind == ModelKind.Speech && own.isNotEmpty()) Together(own, models.any { it.kind == ModelKind.Chat && it.active }, judges, actions)
+            if (kind == ModelKind.Chat && own.size > 1 && own.any { it.active } && actions.thinkAlong != null) {
+                Text(
+                    "Όσοι σκέφτονται μαζί (ως τρεις) απαντούν με τη σειρά, ο καθένας μόνος του. Τελευταίος διαβάζει τις απαντήσεις τους αυτός που είναι σε χρήση, και γράφει τη μία που κρατάω. " +
+                        "Βάλε σε χρήση τον πιο δυνατό. Στη μνήμη χωράει ένας κάθε φορά, γι' αυτό ο χρόνος του καθενός προστίθεται. Δεν έχω μετρήσει πόσο λιγότερα λάθη κάνουν έτσι.",
+                    Modifier.padding(start = 58.dp, end = 16.dp, top = 2.dp, bottom = 4.dp), style = MaterialTheme.typography.labelSmall, color = Ink.Faint,
+                )
+            }
             if (own.isEmpty()) {
                 Text(
                     if (kind == ModelKind.Speech) "Δεν έχω ακόμα ακοή. Χρειάζομαι ένα μοντέλο ακοής για να γράφω όσα ακούω." else "Δεν έχω ακόμα νου. Χρειάζομαι ένα μοντέλο συνομιλίας (αρχείο .gguf) για να απαντώ.",
@@ -334,9 +351,7 @@ private fun Experience(model: ModelFile, note: EarNote, trying: Trying?, onTry: 
     if (trial != null) Text(trialInWords(trial, model.sharp), style = MaterialTheme.typography.bodySmall, color = if (bad) Ink.Coral else color)
     if (onTry == null && onJoin == null) return
     FlowRow(Modifier.padding(top = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (onJoin != null) {
-            InkChip(if (joined) "Ακούει μαζί" else "Να ακούει μαζί", Modifier.semantics { toggleableState = ToggleableState(joined) }, selected = joined, icon = if (joined) Glyphs.Check else Glyphs.Link, accent = color, onClick = onJoin)
-        }
+        if (onJoin != null) Joining(if (joined) "Ακούει μαζί" else "Να ακούει μαζί", joined, color, onClick = onJoin)
         if (onTry != null) InkChip(if (trial == null) "Δοκιμή" else "Δοκιμή ξανά", Modifier.alpha(if (waits) 0.45f else 1f), icon = Glyphs.Ear, accent = color, onClick = onTry)
         // Whoever makes the app does not have this phone in their hands.
         val details = note.details
@@ -350,6 +365,11 @@ private fun Experience(model: ModelFile, note: EarNote, trying: Trying?, onTry: 
         }
     }
 }
+
+/** Takes a model into the company of the one in use, or out of it. */
+@Composable
+private fun Joining(text: String, joined: Boolean, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) =
+    InkChip(text, modifier.semantics { toggleableState = ToggleableState(joined) }, selected = joined, icon = if (joined) Glyphs.Check else Glyphs.Link, accent = color, onClick = onClick)
 
 /** How long a hearing model has needed on this phone for a minute of what it was given, for whoever compares two of them. */
 internal fun paceInWords(seconds: Int): String = "Εδώ θέλει " + when {

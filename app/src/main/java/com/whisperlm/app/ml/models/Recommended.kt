@@ -1,8 +1,9 @@
 package com.whisperlm.app.ml.models
 
 /**
- * Models that were tried with Greek conversations. The app cannot download them itself,
- * because it has no access to the internet; the browser of the phone can.
+ * Models to choose from. The hearing models and the small minds were measured with Greek conversations; a mind that
+ * was not says so. The app cannot download them itself, because it has no access to the internet; the browser of
+ * the phone can.
  *
  * @param bytes the size of the file, to the byte
  * @param errors for hearing: wrong words in a hundred, measured with the engine of this app on Greek sentences
@@ -76,12 +77,24 @@ data class Recommended(
                 "$HF/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", errors = 37, rank = WHISPER, first = false,
             ),
             Recommended(
-                ModelKind.Chat, "Gemma 4 · E4B", 4_215_695_776, "Ο πιο έξυπνος: κάνει τα λιγότερα λάθη, και όταν δεν βρίσκει κάτι, συνήθως το λέει. Θέλει πάνω από διπλάσιο χρόνο από το E2B, και κινητό με 12 GB μνήμη ή περισσότερη.",
+                ModelKind.Chat, "Gemma 4 · E4B", 4_215_695_776, "Ο πιο σωστός από όσους έχω μετρήσει: κάνει τα λιγότερα λάθη, και όταν δεν βρίσκει κάτι, συνήθως το λέει. Θέλει πάνω από διπλάσιο χρόνο από το E2B, και κινητό με 12 GB μνήμη ή περισσότερη.",
                 "$HF/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/main/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
             ),
             Recommended(
                 ModelKind.Chat, "Gemma 4 · E2B", 2_620_370_976, "Έξυπνος και αρκετά γρήγορος. Θέλει κινητό με 8 GB μνήμη ή περισσότερη.",
                 "$HF/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+            ),
+            Recommended(
+                ModelKind.Chat, "Nemotron 3.5 Bolt · E4B", 5_060_482_240, "Το E4B με επιπλέον εκπαίδευση από την NVIDIA, για να ακολουθεί πιο πιστά όσα του ζητάς. Στα ελληνικά δεν έχω μετρήσει τα λάθη του. Θέλει κινητό με 12 GB μνήμη ή περισσότερη.",
+                "$HF/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/resolve/main/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
+            ),
+            Recommended(
+                ModelKind.Chat, "Gemma 4 · 12B", 6_716_356_800, "Ο μεγαλύτερος. Στα ελληνικά δεν έχω μετρήσει τα λάθη του. Σε κινητό με 12 GB μνήμη είναι στο όριο: διαβάζεται μέσα από το αρχείο του και απαντά πολύ αργά.",
+                "$HF/unsloth/gemma-4-12B-it-qat-GGUF/resolve/main/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+            ),
+            Recommended(
+                ModelKind.Chat, "Qwen 3.5 · 9B", 5_551_599_968, "Από άλλη οικογένεια, της Alibaba, άρα καλός για δεύτερη γνώμη. Στα ελληνικά δεν έχω μετρήσει τα λάθη του. Θέλει κινητό με 12 GB μνήμη ή περισσότερη, και αργεί.",
+                "$HF/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf",
             ),
             Recommended(
                 ModelKind.Chat, "Gemma 3 · 1B", 720_425_600, "Ο πιο μικρός και γρήγορος. Μπερδεύεται εύκολα, γι' αυτό μόνο για κινητά με λίγη μνήμη.",

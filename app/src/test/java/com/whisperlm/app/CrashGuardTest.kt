@@ -7,6 +7,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.whisperlm.app.core.CrashGuard
 import com.whisperlm.app.core.CrashGuard.Work
+import com.whisperlm.app.ml.llm.LlmEngine
+import com.whisperlm.app.ml.models.ModelKind
+import com.whisperlm.app.ml.models.Recommended
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -46,6 +49,24 @@ class CrashGuardTest {
         assertEquals(1, guard.begin(Work.Listening, "7"))
         guard.end(Work.Listening)
         assertEquals(0, guard.begin(Work.Listening, "7"))
+    }
+
+    /** Somebody may ask for it without taking it out of the count. */
+    @Test fun whoeverOnlyAsksChangesNothing() {
+        assertNull(guard.lastDiedOf(Work.Waking))
+        guard.begin(Work.Waking, "large.gguf")
+        assertNull("The app is still there", guard.lastDiedOf(Work.Waking))
+        appEnds(ApplicationExitInfo.REASON_LOW_MEMORY)
+        repeat(2) { assertEquals("large.gguf", guard.lastDiedOf(Work.Waking)) }
+        assertEquals(1, guard.begin(Work.Waking, "large.gguf"))
+    }
+
+    /** A phone with 12 GB tells its apps of a little less. What is larger than half of that stays in its file, and so does what was too much once. */
+    @Test fun aMindThatIsLargeForThePhoneStaysInItsFile() {
+        val fold = 11_500_000_000
+        val minds = Recommended.of(ModelKind.Chat).associate { it.title to it.bytes }
+        assertEquals(setOf("Gemma 4 · 12B"), minds.filterValues { LlmEngine.light(it, fold, tooMuch = false) }.keys)
+        assertEquals(setOf("Gemma 4 · E2B", "Gemma 3 · 1B"), minds.filterValues { !LlmEngine.light(it, fold, tooMuch = true) }.keys)
     }
 
     /** Whoever was at work when the app died cannot say so. It is told the next time, once. */

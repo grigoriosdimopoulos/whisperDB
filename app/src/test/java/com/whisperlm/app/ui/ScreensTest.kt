@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -158,6 +159,20 @@ class ScreensTest {
         val first = "**0:00 – 5:10**\n- Η ομάδα τελειώνει την παρουσίαση ως την Παρασκευή.\n- Ο Νίκος φέρνει τους αριθμούς των πωλήσεων."
         val asked = listOf(Sample.chat[0].copy(text = "Κάνε μου σύνοψη της τελευταίας συνομιλίας"))
         OracleContent(answered.copy(exchange = Exchange(asked, Thinking(Thinking.Phase.Reading, 0.4f, Sample.chat[1].sources, first, part = 2, parts = 3)), busy = true), OracleActions())
+    }
+
+    /** Two have answered, and the one in use reads what they say. */
+    @Test fun oracleTogether() = shot(
+        "oracle-together", Tab.Oracle,
+        then = {
+            says("Τον τελευταίο λόγο έχει το Gemma 4 · E4B")
+            says("Nemotron 3.5 Bolt · E4B:")
+            says("Η Ελένη, γιατί δεν τρώει γαλακτοκομικά.")
+            says("Το κατσικίσιο γάλα το πίνει η Ελένη.")
+        },
+    ) {
+        val drafts = listOf(Thinking.Draft("Nemotron 3.5 Bolt · E4B", "Η Ελένη, γιατί δεν τρώει γαλακτοκομικά."), Thinking.Draft("Qwen 3.5 · 9B", "Το κατσικίσιο γάλα το πίνει η Ελένη."))
+        OracleContent(answered.copy(exchange = Exchange(Sample.chat.take(1), Thinking(Thinking.Phase.Reading, 0.5f, Sample.chat[1].sources, mind = "Gemma 4 · E4B", turn = 3, minds = 3, drafts = drafts)), busy = true), OracleActions())
     }
 
     @Test fun hearingRest() = shot("hearing-rest", Tab.Hearing) {
@@ -427,6 +442,36 @@ class ScreensTest {
                 workshop.copy(models = both, settings = Settings(language = "el", council = setOf("cohere-transcribe-2.0-nano-Q4_K_M.gguf"))),
                 ModelActions(tryOut = { }, listenAlong = { model, listens -> done += "${model.name} $listens" }, judge = { done += "judge $it" }), WorkshopActions(),
             )
+        }
+    }
+
+    /** Two minds think along with the one in use. For a fourth there is no place, and the app says so. */
+    @Test fun workshopMinds() {
+        val done = ArrayList<String>()
+        val messages = Messages()
+        val own = listOf("gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf", "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf", "Qwen3.5-9B-Q4_0.gguf", "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf")
+            .map { name -> ModelFile(ModelKind.Chat, Sample.sized(name, Recommended.all.single { it.fileName == name }.bytes), name.startsWith("gemma-4-E4B")) }
+        shot(
+            "workshop-minds",
+            then = {
+                says("Να σκέφτεται μαζί")
+                rule.onNodeWithText("Να σκέφτεται μαζί").performSemanticsAction(SemanticsActions.OnClick)
+                assertEquals(emptyList<String>() to "Μαζί σκέφτονται το πολύ τρεις. Βγάλε πρώτα έναν από τους άλλους.", done to messages.current?.text)
+                rule.onAllNodesWithText("Σκέφτεται μαζί")[0].performSemanticsAction(SemanticsActions.OnClick)
+                assertEquals(listOf("${own[1].name} false"), done)
+                rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_500f) }
+                rule.mainClock.advanceTimeBy(1_500)
+                Shots.take(rule, "workshop-minds-below")
+                // What is not here yet is suggested.
+                says("Gemma 4 · 12B · 6,7\u00A0GB")
+            },
+        ) {
+            CompositionLocalProvider(LocalMessages provides messages) {
+                WorkshopContent(
+                    workshop.copy(models = Sample.models.take(1) + own, settings = Settings(language = "el", minds = setOf(own[1].name, own[2].name))),
+                    ModelActions(thinkAlong = { model, thinks -> done += "${model.name} $thinks" }), WorkshopActions(),
+                )
+            }
         }
     }
 

@@ -129,6 +129,14 @@ class WorkshopModel @Inject constructor(
         viewModelScope.launch { settings.setCouncil(model.name, listens) }
     }
 
+    /** Wakes it up at once: whether it opens on this phone is better known now than in the middle of a question. */
+    fun thinkAlong(model: ModelFile, thinks: Boolean) {
+        viewModelScope.launch {
+            settings.setMind(model.name, thinks)
+            if (thinks) llm.wakeUp(who = model.file)
+        }
+    }
+
     fun setJudge(value: Boolean) {
         viewModelScope.launch { settings.setJudge(value) }
     }
@@ -140,7 +148,7 @@ class WorkshopModel @Inject constructor(
     fun delete(model: ModelFile) {
         viewModelScope.launch {
             // Nothing may still be reading from the file.
-            if (model.kind == ModelKind.Chat && model.active) {
+            if (model.kind == ModelKind.Chat && (model.active || (llm.state.value as? LlmState.Ready)?.model?.file == model.file)) {
                 llm.stop()
                 llm.sleep()
             }
@@ -167,6 +175,7 @@ class WorkshopModel @Inject constructor(
             val name = settings.current().chatModel ?: return@launch
             llm.stop()
             settings.setTuning(name, null)
+            settings.setSpares(name, false)
             if (llm.reload()) llm.testGpu()
         }
     }

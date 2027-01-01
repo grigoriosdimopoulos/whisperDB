@@ -49,6 +49,8 @@ data class Settings(
     val council: Set<String> = emptySet(),
     /** Whether the brain has a say in that as well; null for whoever has not decided. */
     val judge: Boolean? = null,
+    /** The files of the chat models that think about a question along with the one in use. */
+    val minds: Set<String> = emptySet(),
 ) {
     /** Whoever lets another model listen along with the one in use wants to hear the brain, too. */
     val judges: Boolean get() = judge ?: council.any { it != whisperModel }
@@ -74,7 +76,13 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         if (name == null) it.remove(WHISPER) else it[WHISPER] = name
         if (displaced == null) it.remove(DISPLACED) else it[DISPLACED] = displaced
     }
-    suspend fun setChatModel(name: String?) = write { if (name == null) it.remove(CHAT) else it[CHAT] = name }
+    /** When one that has been thinking along comes into use, the one before it takes its place: the same ones go on thinking together. */
+    suspend fun setChatModel(name: String?) = write {
+        val along = it[MINDS].orEmpty()
+        if (name != null && name in along) it[MINDS] = along - name + listOfNotNull(it[CHAT])
+        if (name == null) it.remove(CHAT) else it[CHAT] = name
+    }
+    suspend fun setMind(name: String, thinksAlong: Boolean) = write { it[MINDS] = it[MINDS].orEmpty().let { all -> if (thinksAlong) all + name else all - name } }
 
     /** Results of the speed test, one line per model. */
     suspend fun tuning(model: String): String? = context.store.data.first()[stringPreferencesKey("tuning:$model")]
@@ -84,6 +92,13 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
     suspend fun setTuning(model: String, value: String?) = write {
         val key = stringPreferencesKey("tuning:$model")
         if (value == null) it.remove(key) else it[key] = value
+    }
+
+    /** Whether a model has been too much for this phone, and is used in the way that needs less memory. */
+    suspend fun spares(model: String): Boolean = context.store.data.first()[booleanPreferencesKey("spares:$model")] ?: false
+    suspend fun setSpares(model: String, value: Boolean) = write {
+        val key = booleanPreferencesKey("spares:$model")
+        if (value) it[key] = true else it.remove(key)
     }
 
     /** The model that was on the graphics processor when this was written last, or null. */
@@ -102,6 +117,7 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         contentEar = p[CONTENT_EAR] ?: false,
         council = p[COUNCIL].orEmpty(),
         judge = p[JUDGE],
+        minds = p[MINDS].orEmpty(),
     )
 
     private suspend fun write(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
@@ -124,5 +140,6 @@ class AppSettings @Inject constructor(@ApplicationContext private val context: C
         val CONTENT_EAR = booleanPreferencesKey("content_ear")
         val COUNCIL = stringSetPreferencesKey("council")
         val JUDGE = booleanPreferencesKey("judge")
+        val MINDS = stringSetPreferencesKey("minds")
     }
 }
