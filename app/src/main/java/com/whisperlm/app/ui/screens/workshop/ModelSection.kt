@@ -144,13 +144,15 @@ private fun openInBrowser(context: Context, model: Recommended, messages: Messag
  *   and nothing is said about mistakes, which were counted in Greek
  * @param council the files of the models that listen or think along with the one in use, and for hearing [judges] whether the brain has a say
  * @param engine which of the minds is being opened now and how far it is; [troubles] what is wrong with one, and [paces] how fast each is on this phone, by the name of its file
+ * @param waiting the file of the one that has been chosen and has to wait for its turn
  * @param news what becomes of a file that was asked for here: it is said where the person is looking
  */
 @Composable
 fun ModelSection(
     kind: ModelKind, models: List<ModelFile>, busy: Boolean, actions: ModelActions, dull: Boolean = false, notes: Map<String, EarNote> = emptyMap(), trying: Trying? = null,
     occupied: Boolean = false, foreign: Boolean = false, council: Set<String> = emptySet(), judges: Boolean = false,
-    engine: LlmState = LlmState.Asleep, troubles: Map<String, String> = emptyMap(), paces: Map<String, Tuning> = emptyMap(), news: @Composable () -> Unit = {},
+    engine: LlmState = LlmState.Asleep, troubles: Map<String, String> = emptyMap(), paces: Map<String, Tuning> = emptyMap(), waiting: String? = null,
+    news: @Composable () -> Unit = {},
 ) {
     val own = models.filter { it.kind == kind }
     val color = if (kind == ModelKind.Speech) Ink.Teal else Ink.Gold
@@ -200,7 +202,7 @@ fun ModelSection(
                         val join = actions.listenAlong?.takeIf { !model.active && first != null }
                         Experience(model, notes[model.name] ?: EarNote(), trying, tryOut?.let { { it(model) } }, waits, color, joined, join?.let { { it(model, !joined) } })
                     } else {
-                        Opening(engine.takeIf { it.who?.name == model.name }, troubles[model.name], paces[model.name], color)
+                        Opening(engine.takeIf { it.who?.name == model.name }, waiting == model.name, troubles[model.name], paces[model.name], color)
                         actions.thinkAlong?.takeIf { !model.active && first != null }?.let { join ->
                             val joined = model.name in council
                             val full = own.count { !it.active && it.name in council } >= ModelStore.MOST_MINDS - 1
@@ -363,19 +365,22 @@ private fun ModelRow(model: ModelFile, title: String?, errors: Int?, color: Colo
  * Whether a mind works on this phone: what is being done with it right now, what went wrong, and how fast it is.
  *
  * @param engine what the engine does, if it does it with this one
+ * @param waits it has been chosen, and something else has to be finished first
  */
 @Composable
-private fun Opening(engine: LlmState?, trouble: String?, pace: Tuning?, color: Color) {
+private fun Opening(engine: LlmState?, waits: Boolean, trouble: String?, pace: Tuning?, color: Color) {
     val speed = pace?.let { if (it.gpuWins) it.gpuOutputSpeed else it.outputSpeed }?.let { "γράφει ${number(it)} σύμβολα το δευτερόλεπτο" }
     val working = engine is LlmState.Waking || engine is LlmState.Tuning
-    val text = when (engine) {
-        is LlmState.Waking -> "Ανοίγει… ${(engine.progress * 100).toInt()}%"
-        is LlmState.Tuning -> "Άνοιξε. Μετράω πόσο γρήγορα γράφει…"
-        is LlmState.Ready -> listOfNotNull("Άνοιξε και είναι έτοιμο", speed).joinToString(", ")
+    val queued = waits && !working && engine !is LlmState.Ready
+    val text = when {
+        engine is LlmState.Waking -> "Ανοίγει… ${(engine.progress * 100).toInt()}%"
+        engine is LlmState.Tuning -> "Άνοιξε. Μετράω πόσο γρήγορα γράφει…"
+        engine is LlmState.Ready -> listOfNotNull("Άνοιξε και είναι έτοιμο", speed).joinToString(", ")
+        queued -> "Ανοίγει μόλις τελειώσει αυτό που κάνει τώρα ο άλλος νους…"
         else -> trouble ?: speed?.let { "Εδώ $it" } ?: return
     }
-    Text(text, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = if (working || engine is LlmState.Ready) color else if (trouble != null) Ink.Coral else Ink.Faint)
-    if (working) AxonProgress((engine as? LlmState.Waking)?.progress, Modifier.padding(top = 2.dp, bottom = 4.dp), color, 4.dp)
+    Text(text, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = if (working || queued || engine is LlmState.Ready) color else if (trouble != null) Ink.Coral else Ink.Faint)
+    if (working || queued) AxonProgress((engine as? LlmState.Waking)?.progress, Modifier.padding(top = 2.dp, bottom = 4.dp), color, 4.dp)
 }
 
 private fun mistakes(inAHundred: Int) = "${Format.count(inAHundred, "λάθος", "λάθη")} στις 100 λέξεις"

@@ -80,6 +80,8 @@ data class WorkshopState(
     /** What is wrong with a mind, and how fast each of them is here, by the name of its file. */
     val troubles: Map<String, String> = emptyMap(),
     val paces: Map<String, Tuning> = emptyMap(),
+    /** The file of the mind that has been chosen and has to wait for its turn. */
+    val waiting: String? = null,
 )
 
 class WorkshopActions(
@@ -102,6 +104,7 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit) {
         model.processor.collectAsStateWithLifecycle().value, model.room.collectAsStateWithLifecycle().value, model.listening.collectAsStateWithLifecycle().value,
         model.dull.collectAsStateWithLifecycle().value.size, model.again.collectAsStateWithLifecycle().value, model.notes.collectAsStateWithLifecycle().value,
         model.trying.collectAsStateWithLifecycle().value, model.troubles.collectAsStateWithLifecycle().value, model.paces.collectAsStateWithLifecycle().value,
+        model.waiting.collectAsStateWithLifecycle().value,
     )
     val actions = remember(model) {
         WorkshopActions(back, model::cancelImport, model::dismissImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough)
@@ -142,6 +145,7 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
             EngineCard(state, inRows = true)
             ModelSection(
                 ModelKind.Chat, all, copying, from(ModelKind.Chat), council = state.settings?.minds.orEmpty(), engine = state.engine, troubles = state.troubles, paces = state.paces,
+                waiting = state.waiting,
             ) { if (asked == ModelKind.Chat) ImportCard(state.importing, actions.cancelImport, actions.dismissImport, ModelKind.Chat) }
 
             Heading(Glyphs.Language, "Γλῶσσα", "Σε ποια γλώσσα μιλάτε συνήθως;", Ink.Violet)

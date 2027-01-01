@@ -78,6 +78,9 @@ class WorkshopModel @Inject constructor(
     /** What is wrong with a mind, by the name of its file. */
     val troubles: StateFlow<Map<String, String>> = llm.troubles
 
+    /** The file of the mind that has been chosen and waits until what is going on now is finished. */
+    val waiting: StateFlow<String?> = llm.waiting.map { it?.name }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     /** How fast each mind is on this phone, by the name of its file. */
     val paces: StateFlow<Map<String, Tuning>> = settings.tunings.map { all -> all.mapNotNull { (name, text) -> Tuning.parse(text)?.takeIf { it.measured }?.let { name to it } }.toMap() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())

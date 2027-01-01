@@ -543,8 +543,12 @@ class ScreensTest {
                 assertEquals("use ${own[0].name}" to "Το Gemma 4 · E4B είναι ήδη σε χρήση.", done.last() to messages.current?.text)
                 assertEquals(4, done.size)
 
-                // What comes of it stands in the same row.
-                state = state.copy(engine = LlmState.Tuning(own[1].file))
+                // What comes of it stands in the same row, also when an answer of the one before has to be finished first.
+                state = state.copy(waiting = own[3].name)
+                rule.mainClock.advanceTimeBy(600)
+                Shots.take(rule, "workshop-touched-waiting")
+                says("Ανοίγει μόλις τελειώσει αυτό που κάνει τώρα ο άλλος νους…")
+                state = state.copy(engine = LlmState.Tuning(own[1].file), waiting = null)
                 rule.mainClock.advanceTimeBy(600)
                 says("Άνοιξε. Μετράω πόσο γρήγορα γράφει…")
                 state = state.copy(engine = LlmState.Ready(loaded.copy(file = own[3].file)))

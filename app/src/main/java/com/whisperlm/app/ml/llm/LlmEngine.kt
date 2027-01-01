@@ -143,6 +143,13 @@ class LlmEngine @Inject constructor(
     private val _troubles = MutableStateFlow<Map<String, String>>(emptyMap())
     val troubles: StateFlow<Map<String, String>> = _troubles
 
+    /** Who was chosen last and has to wait, because something else is still going on. */
+    private val _waiting = MutableStateFlow<File?>(null)
+    val waiting: StateFlow<File?> = _waiting
+
+    /** Counts how often somebody was chosen, see [open]. */
+    private val choices = AtomicInteger()
+
     /** True while an answer is being made; everything else that needs the processor should wait. */
     private val _answering = MutableStateFlow(false)
     val answering: StateFlow<Boolean> = _answering
@@ -215,17 +222,31 @@ class LlmEngine @Inject constructor(
         turn.withLock { unload() }
     }
 
-    /** Somebody has just chosen [who], or the one in use: it is opened and measured now, whatever has happened with it before. */
-    suspend fun open(who: File? = null): Boolean = withContext(dispatcher) {
-        visitors.incrementAndGet()
-        breakOffTest()
+    /**
+     * Somebody has just chosen [who]: it is opened and measured now, whatever has happened with it before. An answer that
+     * is being written is finished first. Of several that were chosen meanwhile only the last one is opened.
+     */
+    suspend fun open(who: File): Boolean {
+        val choice = choices.incrementAndGet()
+        _waiting.value = who
+        // The thread may be busy with a measurement of the one before, which nobody needs any more.
         if (!_answering.value) stop()
-        turn.withLock {
-            ensureLoaded(measure = true, who = who).also {
-                // It is given another chance, and that lasts as long as it does not bring the app down again.
-                if (it && loaded?.file?.name == hopeless) hopeless = null
+        try {
+            return withContext(dispatcher) {
+                visitors.incrementAndGet()
+                breakOffTest()
+                turn.withLock {
+                    if (choices.get() != choice) return@withLock false
+                    _waiting.value = null
+                    ensureLoaded(measure = true, who = who).also {
+                        // It is given another chance, and that lasts as long as it does not bring the app down again.
+                        if (it && who.name == hopeless) hopeless = null
+                    }
+                }.also { if (it) measureWhenQuiet() }
             }
-        }.also { if (it) measureWhenQuiet() }
+        } finally {
+            if (choices.get() == choice) _waiting.value = null
+        }
     }
 
     /** The active model was changed or removed. */
@@ -434,8 +455,9 @@ class LlmEngine @Inject constructor(
             if (!load(file, tuning, wantGpu) && !(wantGpu && load(file, tuning, false))) return false
         }
 
-        // While a recording is being written down, a measurement would only show how busy the phone is.
-        if (measure && loaded?.tuning == null && !keepAlive.busy.value) {
+        // While a recording is being written down, a measurement would only show how busy the phone is. And whoever has been chosen
+        // meanwhile does not have to wait for it.
+        if (measure && loaded?.tuning == null && !keepAlive.busy.value && _waiting.value == null) {
             _state.value = LlmState.Tuning(file)
             tuneThreads(file)?.let { found ->
                 settings.setTuning(file.name, found.serialize())
