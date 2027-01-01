@@ -347,7 +347,8 @@ class Mnemosyne @Inject constructor(
         if (first == Said.Stopped) return first
         if (first == Said.Answer && reply.text.isEmpty()) reply.before = Reply(title + own.text, own.sources)
 
-        val answers = others + own.text.trim().ifEmpty { "${PromptBuilder.IGNORANCE}." }
+        // Its own comes first: where several are right, the first of them is taken.
+        val answers = listOf(own.text.trim().ifEmpty { "${PromptBuilder.IGNORANCE}." }) + others
         show { it.copy(phase = Thinking.Phase.Reading, fraction = 0f, deciding = true) }
         var said = ""
         var reason = LlmStats.DONE
@@ -358,7 +359,7 @@ class Mnemosyne @Inject constructor(
                 is LlmEvent.Finished -> reason = event.stats.reason
             }
         }
-        val chosen = Regex("\\d+").find(said)?.value?.toIntOrNull()?.let { answers.getOrNull(it - 1) } ?: answers.last()
+        val chosen = Regex("\\d+").find(said)?.value?.toIntOrNull()?.let { answers.getOrNull(it - 1) } ?: answers.first()
         val nothing = PromptBuilder.admitsIgnorance(chosen)
         if (!nothing) {
             reply.text = below(reply.text, title + chosen)
