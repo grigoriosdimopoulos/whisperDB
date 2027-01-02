@@ -647,17 +647,21 @@ class ScreensTest {
     @Test fun workshopSeveral() {
         val mind = Sample.models.first { it.kind == ModelKind.Chat && it.active }
         var state by mutableStateOf(workshop.copy(importing = ModelImport(1f, arrived = true, model = mind, names = listOf("Qwen 3.5 · 9B", "Gemma 3 · 1B"), round = 1)))
+        var read = 0
         shot(
             "workshop-several",
             then = {
                 says("Αντιγράφηκαν: Qwen 3.5 · 9B, Gemma 3 · 1B")
                 says("Σε χρήση μπήκε το ${Recommended.title(mind)}.")
                 state = state.copy(importing = ModelImport(1f, "Αντιγράφηκε: Qwen 3.5 · 9B.\n\nletter: Αυτό το αρχείο δεν είναι μοντέλο που μπορώ να διαβάσω.", again = true, round = 2))
-                rule.mainClock.advanceTimeBy(2_500)
+                rule.mainClock.advanceTimeBy(1_500)
+                assertEquals("Good news is nothing that has to be read, and a moment is not enough", 0, read)
+                rule.mainClock.advanceTimeBy(1_000)
                 Shots.take(rule, "workshop-several-not-all")
                 says("letter: Αυτό το αρχείο δεν είναι μοντέλο που μπορώ να διαβάσω.")
+                assertEquals("By now somebody has read it", 1, read)
             },
-        ) { WorkshopContent(state, ModelActions(thinkAlong = { _, _ -> }), WorkshopActions()) }
+        ) { WorkshopContent(state, ModelActions(thinkAlong = { _, _ -> }), WorkshopActions(readImport = { read++ })) }
     }
 
     /** A mind whose file was damaged on its way says so as long as it is so, and the way to another download stays. */

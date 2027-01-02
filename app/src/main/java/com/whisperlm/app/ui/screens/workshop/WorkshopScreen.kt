@@ -99,6 +99,7 @@ class WorkshopActions(
     val back: () -> Unit = {},
     val cancelImport: () -> Unit = {},
     val dismissImport: () -> Unit = {},
+    val readImport: () -> Unit = {},
     val setLanguage: (String) -> Unit = {},
     val setGpu: (GpuMode) -> Unit = {},
     val testGpu: () -> Unit = {},
@@ -125,7 +126,7 @@ fun WorkshopScreen(model: WorkshopModel, back: () -> Unit, ask: () -> Unit) {
     val messages = LocalMessages.current
     val scope = rememberCoroutineScope()
     val actions = remember(model, context, messages) {
-        WorkshopActions(back, model::cancelImport, model::dismissImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough, ask) {
+        WorkshopActions(back, model::cancelImport, model::dismissImport, model::readImport, model::setLanguage, model::setGpu, model::testGpu, model::measureAgain, model::hearAgain, model::enough, ask) {
             scope.launch {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Μνήμη", model.details()))
                 messages.show("Αντέγραψα τι έγινε με τα μοντέλα. Επικόλλησέ το όπου θέλεις.", Glyphs.Copy)
@@ -152,7 +153,7 @@ fun WorkshopContent(state: WorkshopState, models: ModelActions, actions: Worksho
         var asked by rememberSaveable { mutableStateOf<ModelKind?>(null) }
         fun from(kind: ModelKind) = models.picking { asked = kind; models.pick() }
         @Composable fun News(within: ModelKind?) {
-            if (asked == within) ImportCard(state, actions.cancelImport, actions.dismissImport, models.pick, within, actions.ask)
+            if (asked == within) ImportCard(state, actions.cancelImport, actions.dismissImport, models.pick, within, actions.ask, actions.readImport)
         }
         Column(Modifier.widthIn(max = 640.dp).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             News(null)

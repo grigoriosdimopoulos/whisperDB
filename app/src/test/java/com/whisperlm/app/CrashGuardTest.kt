@@ -15,11 +15,14 @@ import com.whisperlm.app.core.settings.EarNotes
 import com.whisperlm.app.ml.NativeRuntime
 import com.whisperlm.app.ml.gpu.GpuProbe
 import com.whisperlm.app.ml.llm.LlmEngine
+import com.whisperlm.app.ml.llm.LlmState
 import com.whisperlm.app.ml.models.ModelKind
 import com.whisperlm.app.ml.models.ModelStore
 import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.processing.KeepAlive
+import java.io.File
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -94,6 +97,22 @@ class CrashGuardTest {
         val (hopeless, second) = told()
         assertEquals("large.gguf", hopeless)
         assertTrue("$second", "Έγινε ξανά" in second!!)
+    }
+
+    /** Whoever deletes a mind does not wait for anything, and the one that was chosen after it stays as it is. */
+    @Test fun aMindThatIsToBeDeletedIsLetGo() = runBlocking {
+        val files = AppFiles(context)
+        val settings = AppSettings(context)
+        val awake = Wakefulness(context)
+        val engine = LlmEngine(context, NativeRuntime(context, files), ModelStore(context, files, settings, EarNotes(context)), files, settings, GpuProbe(context), KeepAlive(context, awake), guard, awake, Journal(context))
+        val (a, b) = listOf("a.gguf", "b.gguf").map { name -> File(files.models, "chat/$name").apply { parentFile!!.mkdirs(); writeText(name) } }
+        // The engine itself is not here, so none of them opens. Who was asked for last still shows.
+        assertEquals(false to a, engine.open(a) to engine.state.value.who)
+        withTimeout(5_000) { engine.letGo(a) }
+        assertEquals(LlmState.Asleep, engine.state.value)
+        assertEquals(false to b, engine.open(b) to engine.state.value.who)
+        withTimeout(5_000) { engine.letGo(a) }
+        assertEquals(b, engine.state.value.who)
     }
 
     /** A phone with 12 GB tells its apps of a little less. What is larger than half of that stays in its file, and so does what was too much once. */

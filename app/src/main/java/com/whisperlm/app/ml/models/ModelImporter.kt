@@ -78,12 +78,12 @@ class ModelImporter @Inject constructor(
     /**
      * A file that was asked for, and what had been chosen until then, see [ModelStore.choices].
      *
-     * @param lent the file itself, when another app has only lent it: once somebody has left the page that it was lent to, it can no longer be opened
+     * @param file the file itself as soon as it is being opened. When another app has only lent it that is at once: after somebody has left the page that it was lent to, it can no longer be opened
      */
-    private class Errand(val uri: Uri, val asked: Map<ModelKind, Int>, val lent: Deferred<Chosen>?) {
-        /** Nobody is going to read it any more. */
+    private class Errand(val uri: Uri, val asked: Map<ModelKind, Int>, @Volatile var file: Deferred<Chosen>?) {
+        /** Nobody is going to read it any more, also when it opens only after that. */
         fun close() {
-            val file = lent ?: return
+            val file = file ?: return
             file.invokeOnCompletion { if (it == null) runCatching { file.getCompleted().content.close() } }
         }
     }
@@ -101,8 +101,11 @@ class ModelImporter @Inject constructor(
     /** What the app had still to bring when it came to its end the last time. */
     private val before: List<String> = runCatching { note.readLines() }.getOrDefault(emptyList())
 
-    /** How many of those cannot be read any more. */
+    /** How many of those cannot be read any more, as far as somebody has not handed over others since. */
     @Volatile private var gone = 0
+
+    /** How many files have been handed over since this start of the app. */
+    private val handed = AtomicInteger()
 
     /** Why something has not come in, until somebody has read it: the app may come to its end before they look. */
     private val unread = File(context.noBackupFilesDir, "not-brought")
@@ -123,6 +126,9 @@ class ModelImporter @Inject constructor(
         // Beyond the end of the app, where whoever keeps the file allows it.
         val kept = uris.filter { uri -> runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess }
         starts = 0
+        // Whoever hands over a file now has seen which one is missing.
+        handed.addAndGet(uris.size)
+        gone = (gone - uris.size).coerceAtLeast(0)
         queue(uris, if (lent) uris else uris - kept.toSet())
         return null
     }
@@ -167,6 +173,13 @@ class ModelImporter @Inject constructor(
             done++
             var name = "αρχείο $done"
             try {
+                // Some have to be fetched from elsewhere before they open, and that may take a while. Whose turn it is shows already.
+                if (next.file == null) {
+                    store.title(next.uri)?.let {
+                        name = it
+                        show(it, done, 0f)
+                    }
+                }
                 val chosen = open(next)
                 name = Recommended.title(chosen.name, chosen.size)
                 // Closed in every case, also when nobody wants it any more before it is read.
@@ -218,8 +231,13 @@ class ModelImporter @Inject constructor(
         _state.value = news
     }
 
+    /** How far the file is whose turn it is. */
+    private fun show(name: String, nth: Int, fraction: Float) {
+        _state.value = ModelImport(fraction, name = name, nth = nth, of = nth - 1 + synchronized(todo) { todo.size }, call = calls.get())
+    }
+
     private suspend fun open(errand: Errand): Chosen = try {
-        errand.lent?.await() ?: store.open(errand.uri)
+        (errand.file ?: scope.async { store.open(errand.uri) }.also { errand.file = it }).await()
     } catch (e: Exception) {
         // Without its name or its address: it may be anything.
         if (e !is CancellationException) journal.note("Ένα αρχείο δεν ανοίγει: ${e.javaClass.simpleName}")
@@ -227,16 +245,13 @@ class ModelImporter @Inject constructor(
     }
 
     private suspend fun bring(chosen: Chosen, asked: Map<ModelKind, Int>, name: String, nth: Int): Arrival {
-        fun show(fraction: Float) {
-            _state.value = ModelImport(fraction, name = name, nth = nth, of = nth - 1 + synchronized(todo) { todo.size }, call = calls.get())
-        }
-        show(0f)
+        show(name, nth, 0f)
         val begun = SystemClock.elapsedRealtime()
         val seconds = { "${(SystemClock.elapsedRealtime() - begun) / 1000} s" }
         val given = chosen.name
         journal.note("Αντιγράφω ${if (given.endsWith(".gguf") || given.endsWith(".bin")) given else "αρχείο .${given.substringAfterLast('.', "?")}"}, ${chosen.size} bytes, ελεύθερα ${ModelStore.gigabytes(store.free)}")
         try {
-            return store.add(chosen, null, asked, ::show).also {
+            return store.add(chosen, null, asked) { show(name, nth, it) }.also {
                 journal.note("Ήρθε σε ${seconds()} ως ${it.model.name}${it.condition?.let { c -> ", λάθος ${c.hurt.size} από ${c.pieces} κομμάτια" }.orEmpty()}${if (it.model.active) ", σε χρήση" else ""}")
             }
         } catch (e: Exception) {
@@ -270,7 +285,7 @@ class ModelImporter @Inject constructor(
         val readable = if (starts > MOST_STARTS) emptyList() else left.filter { store.readable(it) }
         journal.note("Η αντιγραφή κόπηκε, η εφαρμογή έκλεισε (${guard.lastEnd()}). Συνεχίζω ${readable.size} από ${left.size}")
         // Whatever is being copied now tells about the others at its end.
-        gone = left.size - readable.size
+        gone = (left.size - readable.size - handed.get()).coerceAtLeast(0)
         if (readable.isNotEmpty()) {
             queue(readable)
         } else {
@@ -284,6 +299,7 @@ class ModelImporter @Inject constructor(
 
     /** Nobody wants any of them any more. */
     fun cancel() {
+        gone = 0
         val (left, now) = synchronized(todo) { (todo.toList() to job).also { todo.clear() } }
         now?.cancel()
         // Not before it has stopped reading.
@@ -296,8 +312,9 @@ class ModelImporter @Inject constructor(
         read()
     }
 
-    /** The person has been where it is written. */
+    /** The person has had the time to read it. It stays where it is written, but no other page and no later start of the app tells it again. */
     fun read() {
+        _state.update { if (it?.copying == false) it.copy(brief = "") else it }
         scope.launch { if (_state.value?.copying != true) unread.delete() }
     }
 

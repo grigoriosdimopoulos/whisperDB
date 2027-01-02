@@ -129,20 +129,31 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
         )
     }
 
-    /** How it ended with a model that somebody has chosen, unless the app is on the screen and says it itself. A touch leads to [place]. */
-    fun model(what: String, more: String, place: String) {
+    /**
+     * How it ended with a model that somebody has chosen, unless the app is on the screen and says it itself. A touch leads to [place].
+     *
+     * @param missed it did not come in as it should. Of two files one may be ready and the other not here: then both are to be read.
+     */
+    fun model(what: String, more: String, place: String, missed: Boolean = false) {
         if (watched) return
+        val id = if (missed) MISSED else MODEL
         update(
-            MODEL,
+            id,
             NotificationCompat.Builder(context, READY_CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setColor(ACCENT)
                 .setContentTitle(what)
                 .setContentText(more)
-                .setContentIntent(openApp(place, MODEL))
+                .setContentIntent(openApp(place, id))
                 .setAutoCancel(true)
                 .build(),
         )
+    }
+
+    /** Somebody has opened the app. What there is to say about the models is said there, and what was said here may soon not be true any more. */
+    fun seen() {
+        manager.cancel(MODEL)
+        manager.cancel(MISSED)
     }
 
     /** Whether the app is on the screen. */
@@ -172,6 +183,7 @@ class Notifications @Inject constructor(@ApplicationContext private val context:
         const val RECORDING = 1
         const val PROCESSING = 2
         private const val MODEL = 3
+        private const val MISSED = 4
         private const val READY = 1_000
         private const val RECORDING_CHANNEL = "recording"
         private const val PROCESSING_CHANNEL = "processing"

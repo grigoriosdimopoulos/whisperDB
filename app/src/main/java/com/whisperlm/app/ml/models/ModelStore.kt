@@ -316,7 +316,15 @@ class ModelStore @Inject constructor(
         Chosen(name, size, context.contentResolver.openInputStream(uri) ?: throw Complaint("Το αρχείο δεν ανοίγει."))
     }
 
-    private fun describe(uri: Uri): Pair<String, Long> {
+    /** What to call a file that somebody has chosen, null when whoever keeps it does not say. It is not opened for that. */
+    suspend fun title(uri: Uri): String? = withContext(Dispatchers.IO) { ask(uri).let { (name, size) -> name?.let { Recommended.title(clean(it), size) } } }
+
+    private fun describe(uri: Uri): Pair<String, Long> = ask(uri).let { (name, size) -> clean(name ?: uri.lastPathSegment ?: "model") to size }
+
+    private fun clean(name: String): String = name.substringAfterLast('/').replace(Regex("[^\\w.\\-+ ]"), "_").ifBlank { "model" }
+
+    /** What whoever keeps the file says about it: its name, null when they do not, and its size, 0 when they do not. */
+    private fun ask(uri: Uri): Pair<String?, Long> {
         var name: String? = null
         var size = 0L
         runCatching {
@@ -327,8 +335,7 @@ class ModelStore @Inject constructor(
                 }
             }
         }
-        val clean = (name ?: uri.lastPathSegment ?: "model").substringAfterLast('/').replace(Regex("[^\\w.\\-+ ]"), "_")
-        return clean.ifBlank { "model" } to size
+        return name to size
     }
 
     companion object {

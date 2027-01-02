@@ -62,6 +62,9 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.whisperlm.app.core.settings.EarNote
 import com.whisperlm.app.domain.Trial
 import com.whisperlm.app.ml.llm.LlmState
@@ -577,9 +580,10 @@ private fun LivingDot(on: Boolean, color: Color) {
  * @param pick asks for a file once more
  * @param within the section where the file was asked for, null when it was asked for in another place
  * @param ask leads to where a mind can be asked something, null where there is no such way
+ * @param read what went wrong has been here for somebody to read: then it is not told again
  */
 @Composable
-fun ImportCard(state: WorkshopState, cancel: () -> Unit, dismiss: () -> Unit, pick: () -> Unit, within: ModelKind? = null, ask: (() -> Unit)? = null) {
+fun ImportCard(state: WorkshopState, cancel: () -> Unit, dismiss: () -> Unit, pick: () -> Unit, within: ModelKind? = null, ask: (() -> Unit)? = null, read: () -> Unit = {}) {
     val news = state.importing
     val last = lastOf(news)
     val messages = LocalMessages.current
@@ -600,6 +604,14 @@ fun ImportCard(state: WorkshopState, cancel: () -> Unit, dismiss: () -> Unit, pi
     LaunchedEffect(state.engine::class, state.trying == null) {
         delay(400)
         if (seen) show()
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(news?.error, news?.round, seen) {
+        if (news?.error == null || !seen) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay(2_000)
+            read()
+        }
     }
     AnimatedVisibility(news != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
         val shown = last ?: return@AnimatedVisibility

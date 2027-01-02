@@ -257,6 +257,9 @@ class ImportTest {
         val next = importer()
         next.takeUp()
         assertEquals(listOf(end.error, true, end.brief, false), next.state.value!!.run { listOf(error, again, brief, copying) })
+        // Once it has been on the screen for somebody to read, it stays there, and nobody is told of it anywhere else.
+        next.read()
+        assertEquals(listOf(end.error, true, "", false), next.state.value!!.run { listOf(error, again, brief, copying) })
         next.dismiss()
         assertNull(next.state.value)
         withTimeout(5_000) { while (unread.exists()) delay(20) }
@@ -332,11 +335,85 @@ class ImportTest {
         assertEquals(emptyList<String>(), names())
     }
 
+    /** A loss is told once. Whoever has made up for it since, or wants nothing of all that any more, does not hear of it with what comes later. */
+    @Test fun whatWasLostIsNotCountedAgainstWhatComesLater() = runBlocking {
+        val lost = Uri.parse("content://gone.test/lost.gguf")
+        shadowOf(context.contentResolver).registerInputStreamSupplier(lost) { throw SecurityException("Permission Denial") }
+        val copied = CountDownLatch(1)
+        note.writeText("0\n${slowly("a.gguf", copied)}\n$lost")
+        val importer = importer()
+        importer.takeUp()
+        importer.until { it?.name == "a" }
+        importer.add(listOf(file("lost.gguf")))
+        copied.countDown()
+        assertEquals(null to listOf("a", "lost"), importer.until { it?.copying == false }!!.let { it.error to it.names })
+        withTimeout(5_000) { while (note.exists()) delay(20) }
+
+        // Before the app has even looked for what was left.
+        note.writeText("0\n${file("b.gguf")}\n$lost")
+        val second = importer()
+        second.add(listOf(file("lost.gguf")))
+        second.takeUp()
+        withTimeout(20_000) { while ("b.gguf" !in names() || second.state.value?.copying != false) delay(20) }
+        assertNull(second.state.value!!.error)
+        withTimeout(5_000) { while (note.exists()) delay(20) }
+
+        val never = CountDownLatch(1)
+        note.writeText("0\n${slowly("c.gguf", never)}\n$lost")
+        val third = importer()
+        third.takeUp()
+        third.until { it?.name == "c" }
+        third.cancel()
+        never.countDown()
+        third.until { it == null }
+        third.add(listOf(file("d.gguf")))
+        assertEquals(null to listOf("d"), third.until { it?.copying == false }!!.let { it.error to it.names })
+    }
+
+    /** Whoever keeps a file may have to fetch it before it opens. Meanwhile the card speaks of this one and not of the one before. */
+    @Test fun whoseTurnItIsShowsBeforeTheFileOpens() = runBlocking {
+        Robolectric.buildContentProvider(Named::class.java).create(ProviderInfo().apply { authority = "far.test"; packageName = context.packageName })
+        val far = Uri.parse("content://far.test/far.gguf")
+        val asked = CountDownLatch(1)
+        val fetched = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        shadowOf(context.contentResolver).registerInputStreamSupplier(far) {
+            asked.countDown()
+            fetched.await()
+            object : ByteArrayInputStream(mind()) {
+                override fun close() = closed.countDown()
+            }
+        }
+        val importer = importer()
+        importer.add(listOf(file("a.gguf"), far))
+        assertEquals(listOf("far", 0f, 2), importer.until { it?.nth == 2 }!!.run { listOf(name, fraction, of) })
+        withTimeout(5_000) { while (asked.count > 0) delay(20) }
+        // Nobody waits for it any more. It opens all the same, and does not stay open.
+        importer.cancel()
+        importer.until { it == null }
+        assertEquals(1, closed.count)
+        fetched.countDown()
+        withTimeout(5_000) { while (closed.count > 0) delay(20) }
+        assertNull(importer.state.value)
+        assertEquals(listOf("a.gguf"), names())
+
+        // One that does not open at all is called by its name, too.
+        shadowOf(context.contentResolver).registerInputStreamSupplier(far) { throw SecurityException("Permission Denial") }
+        importer.add(listOf(far))
+        assertEquals("Το far δεν ήρθε όπως έπρεπε", importer.until { it?.copying == false }!!.brief)
+    }
+
+    /** Files of which only the name is known. */
+    class Named : Huge() {
+        override val size: Long? = null
+    }
+
     /** Files of any size that take no room. */
-    class Huge : ContentProvider() {
+    open class Huge : ContentProvider() {
+        protected open val size: Long? = SIZE
         override fun onCreate() = true
         override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?) =
-            MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>(uri.lastPathSegment!!, SIZE)) }
+            MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf<Any?>(uri.lastPathSegment!!, size)) }
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = ParcelFileDescriptor.open(File(context!!.cacheDir, "head"), ParcelFileDescriptor.MODE_READ_ONLY)
         override fun getType(uri: Uri) = "application/octet-stream"
         override fun insert(uri: Uri, values: ContentValues?) = null

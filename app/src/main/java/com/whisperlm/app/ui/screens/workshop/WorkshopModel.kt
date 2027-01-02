@@ -147,6 +147,7 @@ class WorkshopModel @Inject constructor(
     fun add(uris: List<Uri>): String? = importer.add(uris)
     fun cancelImport() = importer.cancel()
     fun dismissImport() = importer.dismiss()
+    fun readImport() = importer.read()
 
     /** A mind is opened at once, also when it is the one in use already: whoever touches it wants to see that it works. */
     fun activate(model: ModelFile) {
@@ -219,9 +220,9 @@ class WorkshopModel @Inject constructor(
             .filter { it.isNotBlank() }.joinToString("\n")
     }
 
-    /** Good news that somebody has read on this page is not told once more on the next visit, and bad news not at the next start of the app. */
+    /** Good news that somebody has read on this page is not told once more on the next visit. */
     override fun onCleared() {
         val news = importer.state.value
-        if (news?.arrived == true && (news.model?.kind != ModelKind.Chat || llm.state.value is LlmState.Ready)) importer.dismiss() else if (news?.error != null) importer.read()
+        if (news?.arrived == true && (news.model?.kind != ModelKind.Chat || llm.state.value is LlmState.Ready)) importer.dismiss()
     }
 }

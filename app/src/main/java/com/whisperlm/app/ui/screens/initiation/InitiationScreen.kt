@@ -98,6 +98,7 @@ class InitiationActions(
     val askNotifications: () -> Unit = {},
     val cancelImport: () -> Unit = {},
     val dismissImport: () -> Unit = {},
+    val readImport: () -> Unit = {},
     val finish: () -> Unit = {},
 )
 
@@ -129,6 +130,7 @@ fun InitiationScreen(model: InitiationModel, workshop: WorkshopModel) {
             askNotifications = { if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) },
             cancelImport = workshop::cancelImport,
             dismissImport = workshop::dismissImport,
+            readImport = workshop::readImport,
             finish = model::finish,
         )
     }
@@ -254,7 +256,7 @@ private fun Senses(state: WorkshopState, models: ModelActions, actions: Initiati
         var asked by rememberSaveable { mutableStateOf<ModelKind?>(null) }
         fun from(kind: ModelKind) = models.picking { asked = kind; models.pick() }
         @Composable fun News(within: ModelKind?) {
-            if (asked == within) ImportCard(state, actions.cancelImport, actions.dismissImport, models.pick, within)
+            if (asked == within) ImportCard(state, actions.cancelImport, actions.dismissImport, models.pick, within, read = actions.readImport)
         }
         Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             News(null)

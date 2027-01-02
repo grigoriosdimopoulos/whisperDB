@@ -63,10 +63,10 @@ class MnemeApp : Application() {
         scope.get().launch { tryout.get().secondChances() }
         // Gigabytes take a while. Whoever has left the app meanwhile hears how it ended.
         scope.get().launch {
-            importer.get().state.collect { news -> if (news != null && news.brief.isNotEmpty()) notifications.get().model(news.brief, SEE_WORKSHOP, Places.WORKSHOP) }
+            importer.get().state.collect { news -> if (news != null && news.brief.isNotEmpty()) notifications.get().model(news.brief, SEE_WORKSHOP, Places.WORKSHOP, missed = true) }
         }
         scope.get().launch {
-            llm.get().opened.collect { notifications.get().model(it.inWords(), if (it.works) "Ρώτα το κάτι." else SEE_WORKSHOP, if (it.works) Tab.Oracle.route else Places.WORKSHOP) }
+            llm.get().opened.collect { notifications.get().model(it.inWords(), if (it.fine) "Ρώτα το κάτι." else SEE_WORKSHOP, if (it.fine) Tab.Oracle.route else Places.WORKSHOP) }
         }
     }
 

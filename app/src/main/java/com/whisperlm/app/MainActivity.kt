@@ -12,15 +12,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.whisperlm.app.core.Notifications
 import com.whisperlm.app.ui.MnemeRoot
 import com.whisperlm.app.ui.RootModel
 import com.whisperlm.app.ui.navigation.Places
 import com.whisperlm.app.ui.navigation.Tab
 import com.whisperlm.app.ui.theme.MnemeTheme
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    @Inject lateinit var notifications: Notifications
     private val root: RootModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,6 +42,11 @@ class MainActivity : ComponentActivity() {
         // in the list of recent ones, and then gigabytes would be copied again that nobody has asked for.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) receive(intent)
         setContent { MnemeTheme { MnemeRoot(root) } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        notifications.seen()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -119,9 +119,13 @@ data class LlmStats(
     }
 }
 
-/** A mind that somebody has chosen was opened, or could not be. */
-data class Opened(val file: File, val works: Boolean) {
-    fun inWords(): String = "Το ${Recommended.title(file.name, file.length())} " + if (works) "άνοιξε και είναι έτοιμο" else "δεν άνοιξε"
+/** A mind that somebody has chosen was opened, or could not be. One that is [hurt] opens like any other: nobody sees from that that its file is damaged. */
+data class Opened(val file: File, val works: Boolean, val hurt: Boolean = false) {
+    /** There is nothing more to say about it, and it can be asked something. */
+    val fine: Boolean get() = works && !hurt
+
+    fun inWords(): String =
+        "Το ${Recommended.title(file.name, file.length())} " + if (!works) "δεν άνοιξε" else if (hurt) "άνοιξε, αλλά το αρχείο του χάλασε στη λήψη" else "άνοιξε και είναι έτοιμο"
 }
 
 /**
@@ -266,7 +270,7 @@ class LlmEngine @Inject constructor(
                             // It is given another chance, and that lasts as long as it does not bring the app down again.
                             if (it && who.name == hopeless) hopeless = null
                             if (choices.get() == choice) {
-                                _opened.tryEmit(Opened(who, it))
+                                _opened.tryEmit(Opened(who, it, hurt = who.name in settings.hurts.first()))
                                 if (it) readBeginning()
                             }
                         }
@@ -299,15 +303,23 @@ class LlmEngine @Inject constructor(
             _waiting.value = null
         }
         // While it only waits for its turn, somebody else may be answering.
-        if (loaded?.file != file && _state.value.who != file) return
+        if (!uses(file)) return
         unwanted = file
         try {
             stop()
-            sleep()
+            // Another one that was chosen meanwhile comes in its place by itself, and stays.
+            scope.launch {
+                breakOffTest()
+                turn.withLock { if (uses(file)) unload() }
+            }
+            _state.first { !uses(file) }
         } finally {
             unwanted = null
         }
     }
+
+    /** Whether [file] is being read, or has been until now. */
+    private fun uses(file: File): Boolean = loaded?.file == file || _state.value.who == file
 
     /** Finds out, in a process of its own, whether the graphics processor is right and faster with this model. */
     @Synchronized
@@ -556,7 +568,7 @@ class LlmEngine @Inject constructor(
             object : LlamaNative.LoadListener {
                 override fun onProgress(fraction: Float): Boolean {
                     _state.value = LlmState.Waking(fraction, file)
-                    gaveWay = gaveWay || givesWay && outdone(file)
+                    gaveWay = gaveWay || file == unwanted || givesWay && outdone(file)
                     return !gaveWay
                 }
             },

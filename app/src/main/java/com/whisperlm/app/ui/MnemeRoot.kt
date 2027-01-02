@@ -35,7 +35,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.whisperlm.app.ml.models.Recommended
 import com.whisperlm.app.ui.brain.Brain
 import com.whisperlm.app.ui.brain.BrainBackground
@@ -90,10 +93,12 @@ fun MnemeRoot(model: RootModel) {
     // Whoever is still on their way into the app looks at the reason already, and has not heard of a workshop.
     val reason = { if (model.preferences.value?.onboarded == true) ". $SEE_WORKSHOP" else "" }
     LaunchedEffect(model) {
-        model.opened.collect { messages.show(it.inWords() + if (it.works) "" else reason(), Glyphs.Mind) }
+        model.opened.collect { messages.show(it.inWords() + if (it.fine) "" else reason(), Glyphs.Mind) }
     }
-    LaunchedEffect(model) {
-        model.missed.collect { messages.show(it + reason(), Glyphs.Import) }
+    // Only to somebody who is looking. Otherwise the next news would have taken its place when they come back.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(model, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.missed.collect { messages.show(it + reason(), Glyphs.Import) } }
     }
     // Every step out of the initiation and into the app is an arrival.
     LaunchedEffect(settings.onboarded) { if (curtain.open) brain.arrive() }

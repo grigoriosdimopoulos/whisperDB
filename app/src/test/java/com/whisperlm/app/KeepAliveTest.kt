@@ -1,14 +1,19 @@
 package com.whisperlm.app
 
+import android.Manifest
+import android.app.ActivityManager
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Process
 import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.whisperlm.app.core.Notifications
 import com.whisperlm.app.core.Wakefulness
 import com.whisperlm.app.ml.llm.LlmState
+import com.whisperlm.app.ml.llm.Opened
 import com.whisperlm.app.ml.models.ModelImport
 import com.whisperlm.app.processing.KeepAlive
 import com.whisperlm.app.processing.Progress
@@ -88,6 +93,35 @@ class KeepAliveTest {
         val shown = Notifications(ApplicationProvider.getApplicationContext()).fetching("Αντιγράφω το Gemma 4 · 12B", 0.37f).extras
         assertEquals("Αντιγράφω το Gemma 4 · 12B", shown.getCharSequence(NotificationCompat.EXTRA_TITLE).toString())
         assertEquals(listOf(100, 37), listOf(shown.getInt(NotificationCompat.EXTRA_PROGRESS_MAX), shown.getInt(NotificationCompat.EXTRA_PROGRESS)))
+    }
+
+    /** Of two files one is ready and the other has not come in. Whoever has left the app is to read both, and none of it once they are back. */
+    @Test fun goodNewsOfAModelDoesNotHideWhatWentWrong() {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val own = ActivityManager.RunningAppProcessInfo(context.packageName, Process.myPid(), arrayOf(context.packageName))
+        fun appIs(importance: Int) = shadowOf(context.getSystemService(ActivityManager::class.java)).setProcesses(listOf(own.apply { this.importance = importance }))
+        fun told() = shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications.map { "${it.extras.getCharSequence(NotificationCompat.EXTRA_TITLE)}" }.toSet()
+        val notifications = Notifications(context)
+        val missed = "Το Nano δεν ήρθε όπως έπρεπε"
+        fun tell(what: Opened) {
+            notifications.model(missed, "", "workshop", missed = true)
+            notifications.model(what.inWords(), "", "oracle")
+        }
+
+        appIs(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
+        tell(Opened(File("/models/large.gguf"), works = true))
+        assertEquals("The app says it itself", emptySet<String>(), told())
+        appIs(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE)
+        tell(Opened(File("/models/large.gguf"), works = true))
+        assertEquals(setOf(missed, "Το large άνοιξε και είναι έτοιμο"), told())
+        // A damaged file opens like any other. That is not to be called ready.
+        tell(Opened(File("/models/large.gguf"), works = true, hurt = true))
+        assertEquals(setOf(missed, "Το large άνοιξε, αλλά το αρχείο του χάλασε στη λήψη"), told())
+        tell(Opened(File("/models/large.gguf"), works = false))
+        assertEquals(setOf(missed, "Το large δεν άνοιξε"), told())
+        notifications.seen()
+        assertEquals(emptySet<String>(), told())
     }
 
     /** Copying a file keeps the app alive, but nobody has to wait for it. */
